@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "northern-provider-jdrm3",
+    "production": "northern-provider-jdrm3"
+  }
+}

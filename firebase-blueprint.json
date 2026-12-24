@@ -1,0 +1,556 @@
+{
+  "entities": {
+    "UserPreferences": {
+      "title": "User Preferences",
+      "description": "Per-UID user preferences, alert thresholds, theme mode, and onboarding state stored at /users/{userId}. Immutable fields: uid, createdAt.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching the document ID and request.auth.uid (immutable).",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "currency": {
+          "type": "string",
+          "description": "ISO 4217 display currency code (PEN default for S/ in Peru, or USD).",
+          "enum": ["PEN", "USD"],
+          "minLength": 3,
+          "maxLength": 3
+        },
+        "distanceUnit": {
+          "type": "string",
+          "description": "Distance unit for odometer and intervals.",
+          "enum": ["km", "mi"],
+          "minLength": 2,
+          "maxLength": 2
+        },
+        "kmThreshold": {
+          "type": "integer",
+          "description": "Kilometers before due threshold to mark maintenance items as due_soon.",
+          "minimum": 100,
+          "maximum": 20000
+        },
+        "daysThreshold": {
+          "type": "integer",
+          "description": "Calendar days before due threshold to mark maintenance items as due_soon.",
+          "minimum": 1,
+          "maximum": 365
+        },
+        "odometerReminderDays": {
+          "type": "integer",
+          "description": "Cadence in days for odometer update reminders (0 disables reminders).",
+          "minimum": 0,
+          "maximum": 90
+        },
+        "defaultKmPerDay": {
+          "type": "number",
+          "description": "Fallback daily distance rate (km/day) when odometer logs are insufficient.",
+          "minimum": 1.0,
+          "maximum": 500.0
+        },
+        "themeMode": {
+          "type": "string",
+          "description": "Adaptive Material 3 theme preference.",
+          "enum": ["system", "light", "dark"]
+        },
+        "notificationsEnabled": {
+          "type": "boolean",
+          "description": "Whether offline local Android maintenance notifications are enabled."
+        },
+        "onboardingCompleted": {
+          "type": "boolean",
+          "description": "Whether the baseline onboarding wizard has been completed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation UTC timestamp stored natively as Firestore Timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification UTC timestamp stored natively as Firestore Timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "currency",
+        "distanceUnit",
+        "kmThreshold",
+        "daysThreshold",
+        "odometerReminderDays",
+        "defaultKmPerDay",
+        "themeMode",
+        "notificationsEnabled",
+        "onboardingCompleted",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Vehicle": {
+      "title": "Vehicle",
+      "description": "Private vehicle profile and current odometer state stored at /users/{userId}/vehicles/{vehicleId}. Document ID matches ^[a-zA-Z0-9_-]+$ (1..64 chars, non-reserved). Immutable fields: createdAt.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "make": {
+          "type": "string",
+          "description": "Vehicle manufacturer (e.g., Kia).",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "model": {
+          "type": "string",
+          "description": "Vehicle model name (e.g., Rio Hatchback).",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "trim": {
+          "type": "string",
+          "description": "Optional trim or generation label.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "yearFabrication": {
+          "type": "integer",
+          "description": "Manufacturing year.",
+          "minimum": 1950,
+          "maximum": 2100
+        },
+        "yearModel": {
+          "type": "integer",
+          "description": "Model year.",
+          "minimum": 1950,
+          "maximum": 2100
+        },
+        "color": {
+          "type": "string",
+          "description": "Optional exterior color label.",
+          "minLength": 0,
+          "maxLength": 50
+        },
+        "fuelType": {
+          "type": "string",
+          "description": "Fuel system configuration (e.g., Bi-combustible GLP).",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "engineCode": {
+          "type": "string",
+          "description": "Optional public engine specification code.",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "transmission": {
+          "type": "string",
+          "description": "Optional transmission specification.",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "plate": {
+          "type": "string",
+          "description": "Optional private user-entered license plate (defaults to empty string).",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "vin": {
+          "type": "string",
+          "description": "Optional private user-entered VIN (defaults to empty string).",
+          "minLength": 0,
+          "maxLength": 30
+        },
+        "engineSerial": {
+          "type": "string",
+          "description": "Optional private user-entered engine serial number (defaults to empty string).",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "currentOdometerKm": {
+          "type": "integer",
+          "description": "Most recent odometer reading in kilometers.",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "lastOdometerDate": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Date of most recent odometer update stored natively as Firestore Timestamp."
+        },
+        "avgKmPerDay": {
+          "type": "number",
+          "description": "Estimated or default average daily distance in km/day.",
+          "minimum": 1.0,
+          "maximum": 500.0
+        },
+        "baselineCompleted": {
+          "type": "boolean",
+          "description": "Whether initial baseline configuration has been completed for this vehicle."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation UTC timestamp stored natively as Firestore Timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification UTC timestamp stored natively as Firestore Timestamp."
+        }
+      },
+      "required": [
+        "make",
+        "model",
+        "trim",
+        "yearFabrication",
+        "yearModel",
+        "color",
+        "fuelType",
+        "engineCode",
+        "transmission",
+        "plate",
+        "vin",
+        "engineSerial",
+        "currentOdometerKm",
+        "lastOdometerDate",
+        "avgKmPerDay",
+        "baselineCompleted",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MaintenancePlanItem": {
+      "title": "Maintenance Plan Item",
+      "description": "Lifecycle maintenance rule stored at /users/{userId}/vehicles/{vehicleId}/maintenancePlan/{itemId}. At least one of intervalKm or intervalMonths must be non-null. Immutable fields: createdAt.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "templateKey": {
+          "type": ["string", "null"],
+          "description": "Optional stable template key for preloaded items (null for custom items).",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable maintenance rule name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "description": "Mechanical or legal system category.",
+          "enum": [
+            "engine",
+            "lpg",
+            "transmission",
+            "brakes",
+            "cooling",
+            "tires_suspension",
+            "electrical",
+            "cabin_ac",
+            "legal",
+            "other"
+          ]
+        },
+        "actionType": {
+          "type": "string",
+          "description": "Action classification for this maintenance rule.",
+          "enum": ["replace", "inspect", "service", "legal"]
+        },
+        "intervalKm": {
+          "type": ["integer", "null"],
+          "description": "Kilometer trigger interval (null for time-only items).",
+          "minimum": 500,
+          "maximum": 500000
+        },
+        "intervalMonths": {
+          "type": ["integer", "null"],
+          "description": "Calendar-month trigger interval (null for km-only items).",
+          "minimum": 1,
+          "maximum": 240
+        },
+        "specNote": {
+          "type": "string",
+          "description": "Technical specification notes (fluid specs, capacities, service guidance).",
+          "minLength": 0,
+          "maxLength": 600
+        },
+        "criticality": {
+          "type": "string",
+          "description": "Maintenance urgency priority level.",
+          "enum": ["high", "medium", "low"]
+        },
+        "lastDoneKm": {
+          "type": ["integer", "null"],
+          "description": "Odometer reading when last performed (null if unknown).",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "lastDoneDate": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "Date when last performed stored natively as Firestore Timestamp or null."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this maintenance rule is active in urgency calculations and reminders."
+        },
+        "sortOrder": {
+          "type": "integer",
+          "description": "Deterministic display sort order.",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation UTC timestamp stored natively as Firestore Timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification UTC timestamp stored natively as Firestore Timestamp."
+        }
+      },
+      "required": [
+        "name",
+        "category",
+        "actionType",
+        "specNote",
+        "criticality",
+        "active",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MaintenancePart": {
+      "title": "Maintenance Part",
+      "description": "Itemized replacement part or consumable embedded inside MaintenanceRecord.parts[]. Supports fractional quantities (e.g., 3.6 L). subtotal equals round2(quantity * unitCost).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Part or fluid description.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "brand": {
+          "type": "string",
+          "description": "Optional part brand name.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "partNumber": {
+          "type": "string",
+          "description": "Optional OEM or aftermarket part code.",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "quantity": {
+          "type": "number",
+          "description": "Quantity consumed (fractional values allowed).",
+          "minimum": 0.01,
+          "maximum": 1000.0
+        },
+        "unitCost": {
+          "type": "number",
+          "description": "Unit price in the user's currency.",
+          "minimum": 0.0,
+          "maximum": 1000000.0
+        },
+        "subtotal": {
+          "type": "number",
+          "description": "Line total (quantity * unitCost rounded to 2 decimal places).",
+          "minimum": 0.0,
+          "maximum": 1000000.0
+        }
+      },
+      "required": [
+        "name",
+        "brand",
+        "partNumber",
+        "quantity",
+        "unitCost",
+        "subtotal"
+      ]
+    },
+    "MaintenanceRecord": {
+      "title": "Maintenance Record",
+      "description": "Completed service log stored at /users/{userId}/vehicles/{vehicleId}/maintenanceRecords/{recordId}. totalCost equals round2(laborCost + partsCost). Immutable fields: createdAt.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Service date stored natively as Firestore Timestamp."
+        },
+        "odometerKm": {
+          "type": "integer",
+          "description": "Vehicle odometer reading in kilometers at the time of service.",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "type": {
+          "type": "string",
+          "description": "Service classification.",
+          "enum": ["preventive", "corrective", "inspection", "legal"]
+        },
+        "category": {
+          "type": "string",
+          "description": "Primary mechanical or legal category.",
+          "enum": [
+            "engine",
+            "lpg",
+            "transmission",
+            "brakes",
+            "cooling",
+            "tires_suspension",
+            "electrical",
+            "cabin_ac",
+            "legal",
+            "other"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "description": "Short service summary title.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "workshop": {
+          "type": "string",
+          "description": "Optional workshop, service center, or provider name.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "laborCost": {
+          "type": "number",
+          "description": "Labor or service fee in the user's currency.",
+          "minimum": 0.0,
+          "maximum": 1000000.0
+        },
+        "partsCost": {
+          "type": "number",
+          "description": "Sum of itemized part subtotals (0 when parts is empty).",
+          "minimum": 0.0,
+          "maximum": 1000000.0
+        },
+        "totalCost": {
+          "type": "number",
+          "description": "Total service cost (laborCost + partsCost).",
+          "minimum": 0.0,
+          "maximum": 2000000.0
+        },
+        "parts": {
+          "type": "array",
+          "description": "Itemized list of parts and consumables used (up to 50 items).",
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/entities/MaintenancePart"
+          }
+        },
+        "linkedPlanItemIds": {
+          "type": "array",
+          "description": "Unique MaintenancePlanItem document IDs fulfilled by this service (up to 30 unique IDs).",
+          "maxItems": 30,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-zA-Z0-9_-]+$"
+          }
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional mechanic or ownership observations.",
+          "minLength": 0,
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation UTC timestamp stored natively as Firestore Timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification UTC timestamp stored natively as Firestore Timestamp."
+        }
+      },
+      "required": [
+        "date",
+        "odometerKm",
+        "type",
+        "category",
+        "title",
+        "workshop",
+        "laborCost",
+        "partsCost",
+        "totalCost",
+        "parts",
+        "linkedPlanItemIds",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OdometerLog": {
+      "title": "Odometer Log",
+      "description": "Append-only odometer reading checkpoint stored at /users/{userId}/vehicles/{vehicleId}/odometerLogs/{logId}. Updates are prohibited; entries may only be created or deleted by the owner.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Reading date stored natively as Firestore Timestamp."
+        },
+        "odometerKm": {
+          "type": "integer",
+          "description": "Recorded odometer reading in kilometers.",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "source": {
+          "type": "string",
+          "description": "Origin of this odometer reading.",
+          "enum": ["manual", "maintenance", "onboarding", "import"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation UTC timestamp stored natively as Firestore Timestamp (immutable)."
+        }
+      },
+      "required": ["date", "odometerKm", "source", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserPreferences",
+      "description": "Private per-UID user preferences, alert thresholds, theme preference, and onboarding state."
+    },
+    "/users/{userId}/vehicles/{vehicleId}": {
+      "schema": "Vehicle",
+      "description": "Private vehicle profiles owned exclusively by {userId}."
+    },
+    "/users/{userId}/vehicles/{vehicleId}/maintenancePlan/{itemId}": {
+      "schema": "MaintenancePlanItem",
+      "description": "Editable lifecycle maintenance schedule rules for a user's vehicle."
+    },
+    "/users/{userId}/vehicles/{vehicleId}/maintenanceRecords/{recordId}": {
+      "schema": "MaintenanceRecord",
+      "description": "Chronological service history records with itemized parts and costs."
+    },
+    "/users/{userId}/vehicles/{vehicleId}/odometerLogs/{logId}": {
+      "schema": "OdometerLog",
+      "description": "Append-only odometer reading history used to estimate daily driving rate."
+    }
+  }
+}

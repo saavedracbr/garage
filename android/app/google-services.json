@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "866091227704",
+    "project_id": "northern-provider-jdrm3",
+    "storage_bucket": "northern-provider-jdrm3.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:866091227704:android:aeb8552e04c9448f3c64cd",
+        "android_client_info": {
+          "package_name": "com.saavedracbr.garage"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "866091227704-7r1n4ma4eef8bjb2ufp0s78b3nsecv4m.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDbKl1iQ5JnwcYn0d2Mkrs-XUpVHzXpaZw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "866091227704-7r1n4ma4eef8bjb2ufp0s78b3nsecv4m.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

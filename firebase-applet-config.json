@@ -1,0 +1,11 @@
+{
+  "apiKey": "AIzaSyB8F-NVY-mb4IaWJJfMNVvIemLfD2yYJqY",
+  "appId": "1:866091227704:web:ea2e32e4b521602b3c64cd",
+  "authDomain": "northern-provider-jdrm3.firebaseapp.com",
+  "messagingSenderId": "866091227704",
+  "projectId": "northern-provider-jdrm3",
+  "projectNumber": "866091227704",
+  "storageBucket": "northern-provider-jdrm3.firebasestorage.app",
+  "version": "2",
+  "firestoreDatabaseId": "garage-db"
+}

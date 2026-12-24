@@ -1,0 +1,12 @@
+{
+  "name": "garage-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Static SPA server for Garage Flutter Web preview on Cloud Run",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node server.js"
+  }
+}
