@@ -7,13 +7,13 @@ import 'package:garage/domain/domain.dart';
 void main() {
   final DateTime fixedNow = DateTime.utc(2026, 5, 30, 14, 0);
 
-  group('KiaRio2012GlpTemplate — Exact 18-Item Plan Specification', () {
-    test('contains exact 18 unique items with sortOrders 1..18 and valid schema', () {
+  group('KiaRio2012GlpTemplate — Exact 20-Item Plan Specification', () {
+    test('contains exact 20 unique items with sortOrders 1..20 and valid schema', () {
       final List<MaintenancePlanItem> items =
           KiaRio2012GlpTemplate.defaultPlanItems(now: fixedNow);
 
       expect(items.length, KiaRio2012GlpTemplate.itemCount);
-      expect(items.length, 18);
+      expect(items.length, 20);
       expect(
         items.map((e) => e.id).toList(),
         KiaRio2012GlpTemplate.templateKeys,
@@ -24,7 +24,7 @@ void main() {
       );
       expect(
         items.map((e) => e.sortOrder).toList(),
-        List<int>.generate(18, (int i) => i + 1),
+        List<int>.generate(20, (int i) => i + 1),
       );
 
       for (final MaintenancePlanItem item in items) {
@@ -39,25 +39,25 @@ void main() {
         );
       }
 
-      // Criticality counts: 11 high, 6 medium, 1 low
+      // Criticality counts: 12 high, 7 medium, 1 low
       expect(
         items.where((e) => e.criticality == Criticality.high).length,
-        11,
+        12,
       );
       expect(
         items.where((e) => e.criticality == Criticality.medium).length,
-        6,
+        7,
       );
       expect(
         items.where((e) => e.criticality == Criticality.low).length,
         1,
       );
-      // 15 dual-trigger + 3 time-only
-      expect(items.where((e) => e.intervalKm != null).length, 15);
-      expect(items.where((e) => e.intervalKm == null).length, 3);
+      // 16 dual-trigger + 4 time-only
+      expect(items.where((e) => e.intervalKm != null).length, 16);
+      expect(items.where((e) => e.intervalKm == null).length, 4);
     });
 
-    test('matches exact intervals, categories, actionTypes, and criticalities for all 18 items', () {
+    test('matches exact intervals, categories, actionTypes, and criticalities for all 20 items', () {
       final Map<String, MaintenancePlanItem> byKey =
           <String, MaintenancePlanItem>{
             for (final MaintenancePlanItem item
@@ -226,6 +226,45 @@ void main() {
         action: MaintenanceActionType.legal,
         criticality: Criticality.high,
       );
+      assertSpec(
+        'stag_r02_diaphragms',
+        km: 60000,
+        months: 48,
+        category: MaintenanceCategory.lpg,
+        action: MaintenanceActionType.service,
+        criticality: Criticality.medium,
+      );
+      assertSpec(
+        'glp_tank_retest',
+        km: null,
+        months: 60,
+        category: MaintenanceCategory.lpg,
+        action: MaintenanceActionType.legal,
+        criticality: Criticality.high,
+      );
+    });
+
+    test('missingTemplatePlanItems detects Phase 1 18-item upgrade cleanly', () {
+      final List<MaintenancePlanItem> full =
+          KiaRio2012GlpTemplate.defaultPlanItems(now: fixedNow);
+      expect(
+        KiaRio2012GlpTemplate.missingTemplatePlanItems(full, now: fixedNow),
+        isEmpty,
+      );
+
+      final List<MaintenancePlanItem> phase1 = full
+          .where(
+            (MaintenancePlanItem p) =>
+                p.templateKey != 'stag_r02_diaphragms' &&
+                p.templateKey != 'glp_tank_retest',
+          )
+          .toList();
+      final List<MaintenancePlanItem> missing =
+          KiaRio2012GlpTemplate.missingTemplatePlanItems(phase1, now: fixedNow);
+      expect(
+        missing.map((MaintenancePlanItem p) => p.templateKey).toList(),
+        <String>['stag_r02_diaphragms', 'glp_tank_retest'],
+      );
     });
   });
 
@@ -309,7 +348,7 @@ void main() {
           evals
               .where((e) => e.status == MaintenanceStatus.uninitialized)
               .length,
-          6,
+          8,
         );
 
         final MilestoneRadar radar = evaluateMilestoneRadar(

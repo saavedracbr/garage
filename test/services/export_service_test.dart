@@ -434,7 +434,7 @@ void main() {
       );
     }
 
-    test('full round-trip preserves all 5 entities, schemaVersion 1, and app identifier', () {
+    test('full round-trip preserves all entities, schemaVersion 2, and app identifier', () {
       final BackupBundle original = makeValidBundle();
       final String raw = service.generateBackupJson(bundle: original);
       final BackupParseResult result = service.parseAndValidateBackupJson(raw);
@@ -442,7 +442,7 @@ void main() {
       expect(result.isValid, isTrue, reason: '${result.errors}');
       expect(result.hasErrors, isFalse);
       expect(result.bundle, equals(original));
-      expect(result.bundle!.schemaVersion, 1);
+      expect(result.bundle!.schemaVersion, 2);
       expect(result.bundle!.app, 'garage-saavedracbr');
     });
 
@@ -463,8 +463,8 @@ void main() {
         expect(res.errors, isNotEmpty);
       }
 
-      // Wrong schemaVersion: 2, '1', 1.5
-      for (final Object badVersion in <Object>[2, '1', 1.5]) {
+      // Wrong schemaVersion: 0, 3, '1', 1.5
+      for (final Object badVersion in <Object>[0, 3, '1', 1.5]) {
         final Map<String, dynamic> map = makeValidBundle().toJson();
         map['schemaVersion'] = badVersion;
         final BackupParseResult res = service.parseAndValidateBackupJson(

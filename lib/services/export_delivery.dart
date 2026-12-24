@@ -21,6 +21,14 @@ abstract interface class FileExportPlatform {
     required Uint8List pdfBytes,
   });
 
+  /// Shares (Android/mobile) or downloads (Web) arbitrary binary bytes
+  /// (e.g. receipt photos or legal vault PDFs).
+  Future<void> shareOrDownloadBytes({
+    required String filename,
+    required Uint8List bytes,
+    required String mimeType,
+  });
+
   /// Prompts the user to pick a `.json` backup file and returns its text
   /// content, or `null` if cancelled or unsupported (triggering manual paste).
   Future<String?> pickJsonFileContent();

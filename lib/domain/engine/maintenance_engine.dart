@@ -2,12 +2,16 @@ import 'dart:math' as math;
 
 import 'package:garage/config/app_constants.dart';
 import 'package:garage/domain/engine/engine_models.dart';
+import 'package:garage/domain/models/attachment_ref.dart';
+import 'package:garage/domain/models/check_item.dart';
 import 'package:garage/domain/models/enums.dart';
 import 'package:garage/domain/models/maintenance_part.dart';
 import 'package:garage/domain/models/maintenance_plan_item.dart';
 import 'package:garage/domain/models/maintenance_record.dart';
 import 'package:garage/domain/models/odometer_log.dart';
+import 'package:garage/domain/models/spare_part_item.dart';
 import 'package:garage/domain/models/vehicle.dart';
+import 'package:garage/domain/models/workshop.dart';
 import 'package:garage/domain/templates/kia_rio_2012_glp_template.dart';
 
 // ---------------------------------------------------------------------------
@@ -956,6 +960,140 @@ int _compareRecordsChronologically(MaintenanceRecord a, MaintenanceRecord b) {
     updatedAt: now,
   );
   return (vehicle: updatedVehicle, log: newLog);
+}
+
+/// Recalculates vehicle `currentOdometerKm`, `lastOdometerDate`, and `avgKmPerDay`
+/// after editing or deleting an [OdometerLog].
+Vehicle recalculateVehicleFromOdometerLogs({
+  required Vehicle vehicle,
+  required List<OdometerLog> remainingLogs,
+  required double defaultKmPerDay,
+  required DateTime now,
+  int rollingWindowDays = AppConstants.defaultRollingWindowDays,
+}) {
+  final OdometerRateResult rate = estimateAvgKmPerDay(
+    remainingLogs,
+    defaultKmPerDay: defaultKmPerDay,
+    rollingWindowDays: rollingWindowDays,
+  );
+  if (remainingLogs.isEmpty) {
+    return vehicle.copyWith(avgKmPerDay: rate.kmPerDay, updatedAt: now.toUtc());
+  }
+  final List<OdometerLog> sorted = List<OdometerLog>.of(remainingLogs)
+    ..sort((OdometerLog a, OdometerLog b) {
+      final int d = compareCalendarDates(b.date, a.date);
+      if (d != 0) return d;
+      final int k = b.odometerKm.compareTo(a.odometerKm);
+      if (k != 0) return k;
+      return a.id.compareTo(b.id);
+    });
+  final OdometerLog latest = sorted.first;
+  return vehicle.copyWith(
+    currentOdometerKm: latest.odometerKm,
+    lastOdometerDate: normalizeCalendarDate(
+      latest.date,
+      utc: vehicle.lastOdometerDate.isUtc,
+    ),
+    avgKmPerDay: rate.kmPerDay,
+    updatedAt: now.toUtc(),
+  );
+}
+
+/// Builds a prefilled [MaintenanceRecord] draft from a pending [CheckItem].
+MaintenanceRecord prefillRecordFromCheckItem(
+  CheckItem item,
+  Vehicle vehicle,
+  DateTime now, {
+  String id = '',
+}) {
+  final DateTime utcNow = now.toUtc();
+  return MaintenanceRecord.create(
+    id: id,
+    date: normalizeCalendarDate(now),
+    odometerKm: vehicle.currentOdometerKm,
+    type: MaintenanceRecordType.corrective,
+    category: item.category,
+    title: item.title,
+    notes: item.notes,
+    createdAt: utcNow,
+    updatedAt: utcNow,
+  );
+}
+
+/// Duplicates an existing [MaintenanceRecord] as a new draft dated today at the
+/// current odometer (clearing attachments so receipts aren't copied accidentally).
+MaintenanceRecord duplicateRecordDraft(
+  MaintenanceRecord source,
+  Vehicle vehicle,
+  DateTime now,
+) {
+  final DateTime utcNow = now.toUtc();
+  return MaintenanceRecord.create(
+    id: '',
+    date: normalizeCalendarDate(now),
+    odometerKm: vehicle.currentOdometerKm,
+    type: source.type,
+    category: source.category,
+    title: source.title,
+    workshop: source.workshop,
+    laborCost: source.laborCost,
+    parts: source.parts,
+    linkedPlanItemIds: source.linkedPlanItemIds,
+    notes: source.notes,
+    attachments: const <AttachmentRef>[],
+    createdAt: utcNow,
+    updatedAt: utcNow,
+  );
+}
+
+/// Collects unique workshop names sorted with favorites first for autocomplete.
+List<String> extractWorkshopSuggestions(
+  List<MaintenanceRecord> records,
+  List<Workshop> workshops,
+) {
+  final Set<String> seen = <String>{};
+  final List<String> results = <String>[];
+  final List<Workshop> orderedShops = List<Workshop>.of(workshops)
+    ..sort((Workshop a, Workshop b) {
+      if (a.isFavorite != b.isFavorite) return a.isFavorite ? -1 : 1;
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+  for (final Workshop shop in orderedShops) {
+    final String name = shop.name.trim();
+    if (name.isNotEmpty && seen.add(name.toLowerCase())) {
+      results.add(name);
+    }
+  }
+  for (final MaintenanceRecord rec in records) {
+    final String name = rec.workshop.trim();
+    if (name.isNotEmpty && seen.add(name.toLowerCase())) {
+      results.add(name);
+    }
+  }
+  return results;
+}
+
+/// Collects unique frequent part suggestions combining recorded history & catalog.
+List<MaintenancePart> extractFrequentParts(
+  List<MaintenanceRecord> records,
+  List<SparePartItem> catalog,
+) {
+  final Map<String, MaintenancePart> byKey = <String, MaintenancePart>{};
+  for (final MaintenanceRecord rec in records) {
+    for (final MaintenancePart part in rec.parts) {
+      final String key = part.name.trim().toLowerCase();
+      if (key.isNotEmpty && !byKey.containsKey(key)) {
+        byKey[key] = part;
+      }
+    }
+  }
+  for (final SparePartItem item in catalog) {
+    final String key = item.name.trim().toLowerCase();
+    if (key.isNotEmpty && !byKey.containsKey(key)) {
+      byKey[key] = item.toMaintenancePart();
+    }
+  }
+  return byKey.values.toList(growable: false);
 }
 
 // ---------------------------------------------------------------------------

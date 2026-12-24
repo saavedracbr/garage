@@ -136,7 +136,7 @@ void main() {
         expect(loaded.preferences.kmThreshold, 1500);
         expect(loaded.preferences.onboardingCompleted, isTrue);
         expect(loaded.vehicle, vehicle);
-        expect(loaded.planItems, hasLength(18));
+        expect(loaded.planItems, hasLength(KiaRio2012GlpTemplate.itemCount));
         expect(loaded.odometerLogs, <OdometerLog>[initialLog]);
 
         // Verify stored raw Firestore documents match exact field sets and exclude 'id'.
@@ -250,7 +250,7 @@ void main() {
         expect(snap.planItems.first.id, 'custom_check');
         await repository.deletePlanItem(uid, v0.id, 'custom_check');
         snap = await repository.loadWorkspace(uid);
-        expect(snap.planItems, hasLength(18));
+        expect(snap.planItems, hasLength(KiaRio2012GlpTemplate.itemCount));
 
         // saveRecordAtomic persists record, synced plan item, advanced vehicle, and odometer log.
         final MaintenancePlanItem lpgItem = snap.planItems.firstWhere(
@@ -778,7 +778,7 @@ void main() {
         final GarageSnapshot afterShrink = await repository.loadWorkspace(uid);
         expect(afterShrink.preferences.uid, uid);
         expect(afterShrink.preferences.createdAt.toUtc(), t0);
-        expect(afterShrink.planItems, hasLength(18));
+        expect(afterShrink.planItems, hasLength(KiaRio2012GlpTemplate.itemCount));
         expect(afterShrink.records, hasLength(3));
         expect(afterShrink.odometerLogs, hasLength(4));
       },
@@ -930,7 +930,7 @@ void main() {
         expect(intact.preferences.kmThreshold, 1200);
         expect(intact.preferences.createdAt.toUtc(), t0);
         expect(intact.vehicle!.plate, 'TEST-001');
-        expect(intact.planItems, hasLength(18));
+        expect(intact.planItems, hasLength(KiaRio2012GlpTemplate.itemCount));
         expect(
           intact.records.map((MaintenanceRecord r) => r.id),
           <String>['rec_keep'],

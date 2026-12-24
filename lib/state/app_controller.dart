@@ -6,25 +6,35 @@ import 'package:flutter/foundation.dart';
 import '../config/app_constants.dart';
 import '../data/data.dart';
 import '../domain/domain.dart';
+import '../services/attachment_processor.dart';
 import '../services/export_delivery.dart';
 import '../services/export_service.dart';
 import '../services/notification_service.dart';
 import 'garage_state.dart';
 
 /// Application state controller coordinating authentication, Preview vs Cloud
-/// workspace streams, atomic maintenance mutations, exports, JSON restore, and
-/// Android offline local notifications.
+/// workspace streams, atomic maintenance mutations, fuel tracking, attachments,
+/// parts catalog, check items, workshops, exports, JSON v2 restore, and Android
+/// offline local notifications.
 class AppController extends ChangeNotifier {
   AppController({
     required this._authRepository,
     required this._cloudRepository,
     required this._previewRepository,
+    AttachmentRepository? cloudAttachmentRepository,
+    AttachmentRepository? previewAttachmentRepository,
     required this._notificationScheduler,
     required this._fileExportPlatform,
     this._exportService = const ExportService(),
     DateTime Function()? clock,
     bool autoStart = true,
-  }) : _clock = clock ?? DateTime.now {
+  }) : _clock = clock ?? DateTime.now,
+       _cloudAttachmentRepository =
+           cloudAttachmentRepository ??
+           InMemoryAttachmentRepository(clock: clock ?? DateTime.now),
+       _previewAttachmentRepository =
+           previewAttachmentRepository ??
+           InMemoryAttachmentRepository(clock: clock ?? DateTime.now) {
     _state = GarageState.initial(
       now: _clock(),
       notificationsSupported: _notificationScheduler.isSupportedOnPlatform,
@@ -37,6 +47,8 @@ class AppController extends ChangeNotifier {
   final AuthRepository _authRepository;
   final GarageRepository _cloudRepository;
   final GarageRepository _previewRepository;
+  final AttachmentRepository _cloudAttachmentRepository;
+  final AttachmentRepository _previewAttachmentRepository;
   final NotificationScheduler _notificationScheduler;
   final FileExportPlatform _fileExportPlatform;
   final ExportService _exportService;
@@ -72,6 +84,10 @@ class AppController extends ChangeNotifier {
 
   GarageRepository get _activeRepository =>
       _state.isPreviewMode ? _previewRepository : _cloudRepository;
+
+  AttachmentRepository get _activeAttachmentRepository => _state.isPreviewMode
+      ? _previewAttachmentRepository
+      : _cloudAttachmentRepository;
 
   /// Subscribes to `authStateChanges()` and binds the Preview or Cloud
   /// workspace stream. Guaranteed to make ZERO pre-auth calls to
@@ -188,8 +204,10 @@ class AppController extends ChangeNotifier {
                 ];
                 final bool allSlicesSeenLocally =
                     candidates.any(
-                      (GarageSnapshot c) =>
-                          _samePreferencesMs(snapshot.preferences, c.preferences),
+                      (GarageSnapshot c) => _samePreferencesMs(
+                        snapshot.preferences,
+                        c.preferences,
+                      ),
                     ) &&
                     candidates.any(
                       (GarageSnapshot c) =>
@@ -204,8 +222,26 @@ class AppController extends ChangeNotifier {
                           _sameRecordsMs(snapshot.records, c.records),
                     ) &&
                     candidates.any(
+                      (GarageSnapshot c) => _sameOdometerLogsMs(
+                        snapshot.odometerLogs,
+                        c.odometerLogs,
+                      ),
+                    ) &&
+                    candidates.any(
                       (GarageSnapshot c) =>
-                          _sameOdometerLogsMs(snapshot.odometerLogs, c.odometerLogs),
+                          _sameFuelLogsMs(snapshot.fuelLogs, c.fuelLogs),
+                    ) &&
+                    candidates.any(
+                      (GarageSnapshot c) =>
+                          _samePartsMs(snapshot.customParts, c.customParts),
+                    ) &&
+                    candidates.any(
+                      (GarageSnapshot c) =>
+                          _sameCheckItemsMs(snapshot.checkItems, c.checkItems),
+                    ) &&
+                    candidates.any(
+                      (GarageSnapshot c) =>
+                          _sameWorkshopsMs(snapshot.workshops, c.workshops),
                     );
                 if (allSlicesSeenLocally) {
                   // Superseded full echo or torn multi-collection partial echo
@@ -589,7 +625,7 @@ class AppController extends ChangeNotifier {
         }
 
         _applyLocalSnapshot(
-          GarageSnapshot(
+          _state.snapshot.copyWith(
             preferences: currentPrefs,
             vehicle: updatedVehicle,
             planItems: currentPlan,
@@ -621,10 +657,13 @@ class AppController extends ChangeNotifier {
   }
 
   /// Creates or edits a maintenance record, atomically syncing linked
-  /// `maintenancePlan` items and odometer progression.
+  /// `maintenancePlan` items and odometer progression. Optionally resolves a
+  /// pending [sourceCheckItemId] once the record is persisted and cleans up
+  /// removed attachment binaries best-effort.
   Future<bool> saveRecord({
     required MaintenanceRecord draft,
     MaintenanceRecord? existingRecord,
+    String? sourceCheckItemId,
   }) {
     return _runMutation<bool>(
       fallbackResult: false,
@@ -654,6 +693,10 @@ class AppController extends ChangeNotifier {
             .where((String id) => id.isNotEmpty)
             .toSet()
             .toList();
+
+        final List<AttachmentRef> cleanAttachments = List<AttachmentRef>.unmodifiable(
+          draft.attachments,
+        );
 
         final Set<String> existingRecordIds = _state.records
             .map((MaintenanceRecord r) => r.id)
@@ -690,6 +733,7 @@ class AppController extends ChangeNotifier {
             parts: normalizedParts,
             linkedPlanItemIds: dedupedLinks,
             notes: draft.notes.trim(),
+            attachments: cleanAttachments,
             createdAt: utcNow,
             updatedAt: utcNow,
           );
@@ -719,6 +763,7 @@ class AppController extends ChangeNotifier {
             parts: normalizedParts,
             linkedPlanItemIds: dedupedLinks,
             notes: draft.notes.trim(),
+            attachments: cleanAttachments,
             createdAt: latestExisting.createdAt,
             updatedAt: utcNow,
           );
@@ -768,13 +813,60 @@ class AppController extends ChangeNotifier {
           return false;
         }
 
+        List<CheckItem> nextCheckItems = _state.checkItems;
+        if (sourceCheckItemId != null && sourceCheckItemId.isNotEmpty) {
+          final CheckItem? sourceCheck = _state.checkItems
+              .cast<CheckItem?>()
+              .firstWhere(
+                (CheckItem? c) => c?.id == sourceCheckItemId,
+                orElse: () => null,
+              );
+          if (sourceCheck != null && sourceCheck.isOpen) {
+            final CheckItem resolved = sourceCheck.copyWith(
+              status: CheckItemStatus.resolved,
+              resolvedRecordId: record.id,
+              resolvedAt: utcNow,
+              updatedAt: utcNow,
+            );
+            try {
+              await _activeRepository.upsertCheckItem(
+                _state.activeUid,
+                vehicle.id,
+                resolved,
+              );
+              nextCheckItems = WorkspaceOrdering.sortCheckItems(<CheckItem>[
+                ..._state.checkItems.where((CheckItem c) => c.id != resolved.id),
+                resolved,
+              ]);
+            } catch (_) {
+              // Record is already saved; do not roll back on check-item follow-up.
+            }
+          }
+        }
+
+        if (latestExisting != null && latestExisting.attachments.isNotEmpty) {
+          final Set<String> keptPaths = record.attachments
+              .map((AttachmentRef a) => a.storagePath)
+              .toSet();
+          for (final AttachmentRef oldAtt in latestExisting.attachments) {
+            if (!keptPaths.contains(oldAtt.storagePath)) {
+              unawaited(
+                _activeAttachmentRepository
+                    .deleteAttachment(oldAtt)
+                    .catchError((Object _) {}),
+              );
+            }
+          }
+        }
+
         _applyLocalSnapshot(
-          GarageSnapshot(
+          _state.snapshot.copyWith(
             preferences: currentPrefs,
             vehicle: effectiveVehicle,
             planItems: mergedPlan,
             records: mergedRecords,
             odometerLogs: mergedLogs,
+            checkItems: nextCheckItems,
           ),
           epoch: epoch,
         );
@@ -801,8 +893,9 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  /// Deletes a maintenance record atomically and reverts affected linked
-  /// `maintenancePlan` items to the latest remaining record (or uninitialized).
+  /// Deletes a maintenance record atomically, reverts affected linked
+  /// `maintenancePlan` items to the latest remaining record (or uninitialized),
+  /// and best-effort deletes attached binaries from Cloud Storage.
   Future<bool> deleteRecord(MaintenanceRecord record) {
     return _runMutation<bool>(
       fallbackResult: false,
@@ -848,8 +941,16 @@ class AppController extends ChangeNotifier {
           return false;
         }
 
+        for (final AttachmentRef att in targetRecord.attachments) {
+          unawaited(
+            _activeAttachmentRepository
+                .deleteAttachment(att)
+                .catchError((Object _) {}),
+          );
+        }
+
         _applyLocalSnapshot(
-          GarageSnapshot(
+          _state.snapshot.copyWith(
             preferences: currentPrefs,
             vehicle: vehicle,
             planItems: mergedPlan,
@@ -946,7 +1047,7 @@ class AppController extends ChangeNotifier {
         }
 
         _applyLocalSnapshot(
-          GarageSnapshot(
+          _state.snapshot.copyWith(
             preferences: currentPrefs,
             vehicle: vehicle,
             planItems: mergedPlan,
@@ -1026,7 +1127,7 @@ class AppController extends ChangeNotifier {
         }
 
         _applyLocalSnapshot(
-          GarageSnapshot(
+          _state.snapshot.copyWith(
             preferences: currentPrefs,
             vehicle: vehicle,
             planItems: mergedPlan,
@@ -1094,7 +1195,7 @@ class AppController extends ChangeNotifier {
         }
 
         _applyLocalSnapshot(
-          GarageSnapshot(
+          _state.snapshot.copyWith(
             preferences: currentPrefs,
             vehicle: vehicle,
             planItems: remaining,
@@ -1121,7 +1222,8 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  /// Updates the vehicle profile (including optional private plate/VIN/serial).
+  /// Updates the vehicle profile (including optional private plate/VIN/serial,
+  /// GLP tank specs, legal vault fields, and vault document attachments).
   Future<bool> saveVehicleProfile(Vehicle updated) {
     return _runMutation<bool>(
       fallbackResult: false,
@@ -1144,6 +1246,21 @@ class AppController extends ChangeNotifier {
           plate: updated.plate.trim().toUpperCase(),
           vin: updated.vin.trim().toUpperCase(),
           engineSerial: updated.engineSerial.trim().toUpperCase(),
+          glpSystemBrand: updated.glpSystemBrand.trim(),
+          glpTankBrand: updated.glpTankBrand.trim(),
+          glpTankSerial: updated.glpTankSerial.trim().toUpperCase(),
+          glpTankCapacityLiters: updated.glpTankCapacityLiters,
+          glpTankManufactureDate: updated.glpTankManufactureDate == null
+              ? null
+              : normalizeCalendarDate(updated.glpTankManufactureDate!, utc: true),
+          soatProvider: updated.soatProvider.trim(),
+          soatPolicyNumber: updated.soatPolicyNumber.trim(),
+          insuranceProvider: updated.insuranceProvider.trim(),
+          insurancePolicyNumber: updated.insurancePolicyNumber.trim(),
+          roadsidePhone: updated.roadsidePhone.trim(),
+          vaultAttachments: List<AttachmentRef>.unmodifiable(
+            updated.vaultAttachments,
+          ),
           currentOdometerKm: existing.currentOdometerKm,
           lastOdometerDate: existing.lastOdometerDate,
           avgKmPerDay: existing.avgKmPerDay,
@@ -1166,8 +1283,23 @@ class AppController extends ChangeNotifier {
           return false;
         }
 
+        if (existing.vaultAttachments.isNotEmpty) {
+          final Set<String> keptPaths = normalized.vaultAttachments
+              .map((AttachmentRef a) => a.storagePath)
+              .toSet();
+          for (final AttachmentRef oldAtt in existing.vaultAttachments) {
+            if (!keptPaths.contains(oldAtt.storagePath)) {
+              unawaited(
+                _activeAttachmentRepository
+                    .deleteAttachment(oldAtt)
+                    .catchError((Object _) {}),
+              );
+            }
+          }
+        }
+
         _applyLocalSnapshot(
-          GarageSnapshot(
+          _state.snapshot.copyWith(
             preferences: currentPrefs,
             vehicle: normalized,
             planItems: currentPlan,
@@ -1233,7 +1365,7 @@ class AppController extends ChangeNotifier {
         _hasPersistedPreferencesInEpoch = true;
 
         _applyLocalSnapshot(
-          GarageSnapshot(
+          _state.snapshot.copyWith(
             preferences: normalized,
             vehicle: vehicle,
             planItems: currentPlan,
@@ -1297,12 +1429,745 @@ class AppController extends ChangeNotifier {
       odometerLogs: _state.odometerLogs,
       yearFilter: effectiveYear,
     );
+    final double tankCapacity =
+        _state.vehicle?.glpTankCapacityLiters ??
+        AppConstants.defaultGlpTankCapacityLiters;
+    final FuelAnalyticsSummary recomputedFuel = computeFuelAnalytics(
+      fuelLogs: _state.fuelLogs,
+      odometerLogs: _state.odometerLogs,
+      tankCapacityLiters: tankCapacity,
+      yearFilter: effectiveYear,
+    );
+    final TcoAnalyticsSummary recomputedTco = computeTcoAnalytics(
+      records: _state.records,
+      fuelLogs: _state.fuelLogs,
+      odometerLogs: _state.odometerLogs,
+      yearFilter: effectiveYear,
+    );
     _state = _state.copyWith(
       selectedCostYear: effectiveYear,
       clearSelectedCostYear: effectiveYear == null,
       analytics: recomputed,
+      fuelAnalytics: recomputedFuel,
+      tcoAnalytics: recomputedTco,
     );
     _safeNotify();
+  }
+
+  /// Edits an existing [OdometerLog] date/km (keeping `source` immutable),
+  /// recalculates the vehicle odometer and `avgKmPerDay`, and reschedules alerts.
+  Future<bool> editOdometerLog({
+    required OdometerLog existingLog,
+    required DateTime date,
+    required int odometerKm,
+  }) {
+    return _runMutation<bool>(
+      fallbackResult: false,
+      fallbackError: 'No se pudo actualizar la lectura de odómetro.',
+      action: (int epoch) async {
+        final Vehicle? vehicle = _state.vehicle;
+        if (vehicle == null) return false;
+        final DateTime utcNow = _utcNowMillis();
+        final OdometerLog updatedLog = existingLog.copyWith(
+          date: normalizeCalendarDate(date, utc: true),
+          odometerKm: odometerKm,
+        );
+        _throwIfInvalid(
+          DomainValidators.validateOdometerLog(updatedLog, now: _clock()),
+          context: 'editOdometerLog.log',
+        );
+
+        final List<OdometerLog> nextLogs = WorkspaceOrdering.sortOdometerLogs(
+          <OdometerLog>[
+            ..._state.odometerLogs.where((OdometerLog l) => l.id != existingLog.id),
+            updatedLog,
+          ],
+        );
+        final Vehicle updatedVehicle = recalculateVehicleFromOdometerLogs(
+          vehicle: vehicle,
+          remainingLogs: nextLogs,
+          defaultKmPerDay: _state.preferences.defaultKmPerDay,
+          now: utcNow,
+        );
+        _throwIfInvalid(
+          DomainValidators.validateVehicle(updatedVehicle),
+          context: 'editOdometerLog.vehicle',
+        );
+
+        await _activeRepository.updateOdometerLog(
+          uid: _state.activeUid,
+          updatedVehicle: updatedVehicle,
+          updatedLog: updatedLog,
+        );
+        if (_isDisposed || epoch != _workspaceEpoch) return false;
+
+        _applyLocalSnapshot(
+          _state.snapshot.copyWith(
+            vehicle: updatedVehicle,
+            odometerLogs: nextLogs,
+          ),
+          epoch: epoch,
+        );
+        await _rescheduleNotificationsFromParts(
+          epoch: epoch,
+          vehicle: updatedVehicle,
+          preferences: _state.preferences,
+          planItems: _state.planItems,
+          odometerLogs: nextLogs,
+        );
+        if (_isDisposed || epoch != _workspaceEpoch) return false;
+
+        _setStatusMessage('Lectura de odómetro actualizada.', epoch: epoch);
+        return true;
+      },
+    );
+  }
+
+  /// Deletes an [OdometerLog], recalculates the vehicle odometer from remaining
+  /// logs, and reschedules local notifications.
+  Future<bool> deleteOdometerLog(OdometerLog log) {
+    return _runMutation<bool>(
+      fallbackResult: false,
+      fallbackError: 'No se pudo eliminar la lectura de odómetro.',
+      action: (int epoch) async {
+        final Vehicle? vehicle = _state.vehicle;
+        if (vehicle == null) return false;
+        final DateTime utcNow = _utcNowMillis();
+        final List<OdometerLog> remainingLogs = WorkspaceOrdering.sortOdometerLogs(
+          _state.odometerLogs.where((OdometerLog l) => l.id != log.id),
+        );
+        final Vehicle updatedVehicle = recalculateVehicleFromOdometerLogs(
+          vehicle: vehicle,
+          remainingLogs: remainingLogs,
+          defaultKmPerDay: _state.preferences.defaultKmPerDay,
+          now: utcNow,
+        );
+        _throwIfInvalid(
+          DomainValidators.validateVehicle(updatedVehicle),
+          context: 'deleteOdometerLog.vehicle',
+        );
+
+        await _activeRepository.deleteOdometerLog(
+          uid: _state.activeUid,
+          updatedVehicle: updatedVehicle,
+          logId: log.id,
+        );
+        if (_isDisposed || epoch != _workspaceEpoch) return false;
+
+        _applyLocalSnapshot(
+          _state.snapshot.copyWith(
+            vehicle: updatedVehicle,
+            odometerLogs: remainingLogs,
+          ),
+          epoch: epoch,
+        );
+        await _rescheduleNotificationsFromParts(
+          epoch: epoch,
+          vehicle: updatedVehicle,
+          preferences: _state.preferences,
+          planItems: _state.planItems,
+          odometerLogs: remainingLogs,
+        );
+        if (_isDisposed || epoch != _workspaceEpoch) return false;
+
+        _setStatusMessage('Lectura de odómetro eliminada.', epoch: epoch);
+        return true;
+      },
+    );
+  }
+
+  /// Adds any newly introduced template plan items (e.g. Phase 2 GLP rules)
+  /// without modifying existing user plan items.
+  Future<bool> addMissingTemplatePlanItems() {
+    return _runMutation<bool>(
+      fallbackResult: false,
+      fallbackError: 'No se pudieron agregar las nuevas reglas al plan.',
+      action: (int epoch) async {
+        final Vehicle? vehicle = _state.vehicle;
+        if (vehicle == null) return false;
+        final DateTime utcNow = _utcNowMillis();
+        final List<MaintenancePlanItem> missing =
+            KiaRio2012GlpTemplate.missingTemplatePlanItems(
+              _state.planItems,
+              now: utcNow,
+            );
+        if (missing.isEmpty) return true;
+
+        final List<MaintenancePlanItem> normalized = missing
+            .map(
+              (MaintenancePlanItem item) =>
+                  item.copyWith(createdAt: utcNow, updatedAt: utcNow),
+            )
+            .toList(growable: false);
+        await _activeRepository.upsertPlanItemsBatch(
+          _state.activeUid,
+          vehicle.id,
+          normalized,
+        );
+        if (_isDisposed || epoch != _workspaceEpoch) return false;
+
+        final List<MaintenancePlanItem> mergedPlan =
+            WorkspaceOrdering.sortPlanItems(
+              _mergePlanItems(_state.planItems, normalized),
+            );
+        _applyLocalSnapshot(
+          _state.snapshot.copyWith(planItems: mergedPlan),
+          epoch: epoch,
+        );
+        await _rescheduleNotificationsFromParts(
+          epoch: epoch,
+          vehicle: vehicle,
+          preferences: _state.preferences,
+          planItems: mergedPlan,
+          odometerLogs: _state.odometerLogs,
+        );
+        if (_isDisposed || epoch != _workspaceEpoch) return false;
+
+        _setStatusMessage(
+          'Se agregaron ${normalized.length} reglas GLP recomendadas.',
+          epoch: epoch,
+        );
+        return true;
+      },
+    );
+  }
+
+  /// Creates or updates a GLP/Gasolina fill-up log, advancing vehicle odometer
+  /// forward and logging an `OdometerLogSource.fuel` reading when higher.
+  Future<bool> saveFuelLog({
+    required FuelLog draft,
+    FuelLog? existingLog,
+  }) {
+    return _runMutation<bool>(
+      fallbackResult: false,
+      fallbackError: 'No se pudo guardar la tanqueada.',
+      action: (int epoch) async {
+        final Vehicle? vehicle = _state.vehicle;
+        if (vehicle == null) return false;
+        final DateTime current = _clock();
+        final DateTime utcNow = _utcNowMillis();
+        final Set<String> existingIds = _state.fuelLogs
+            .map((FuelLog f) => f.id)
+            .toSet();
+        final String logId =
+            existingLog?.id ?? generateUniqueDocId('fuel', existingIds);
+
+        final FuelLog log = FuelLog.create(
+          id: logId,
+          date: normalizeCalendarDate(draft.date, utc: true),
+          odometerKm: draft.odometerKm,
+          fuelKind: draft.fuelKind,
+          octane: draft.octane.trim(),
+          volumeGallons: draft.volumeGallons,
+          inputUnit: draft.inputUnit,
+          totalCost: draft.totalCost,
+          fullTank: draft.fullTank,
+          station: draft.station.trim(),
+          notes: draft.notes.trim(),
+          createdAt: existingLog?.createdAt ?? utcNow,
+          updatedAt: utcNow,
+        );
+        _throwIfInvalid(
+          DomainValidators.validateFuelLog(log, now: current),
+          context: 'saveFuelLog',
+        );
+
+        Vehicle? updatedVehicle;
+        OdometerLog? newOdoLog;
+        List<OdometerLog> nextOdoLogs = _state.odometerLogs;
+        if (log.odometerKm > vehicle.currentOdometerKm) {
+          final Set<String> existingLogIds = _state.odometerLogs
+              .map((OdometerLog l) => l.id)
+              .toSet();
+          newOdoLog = OdometerLog(
+            id: generateUniqueDocId('odo_fuel', existingLogIds),
+            date: log.date,
+            odometerKm: log.odometerKm,
+            source: OdometerLogSource.fuel,
+            createdAt: utcNow,
+          );
+          nextOdoLogs = WorkspaceOrdering.sortOdometerLogs(<OdometerLog>[
+            ..._state.odometerLogs,
+            newOdoLog,
+          ]);
+          final OdometerRateResult rate = estimateAvgKmPerDay(
+            nextOdoLogs,
+            defaultKmPerDay: _state.preferences.defaultKmPerDay,
+          );
+          final DateTime nextDate =
+              compareCalendarDates(log.date, vehicle.lastOdometerDate) >= 0
+              ? log.date
+              : vehicle.lastOdometerDate;
+          updatedVehicle = vehicle.copyWith(
+            currentOdometerKm: log.odometerKm,
+            lastOdometerDate: nextDate,
+            avgKmPerDay: rate.kmPerDay,
+            updatedAt: utcNow,
+          );
+        }
+
+        await _activeRepository.saveFuelLogAtomic(
+          uid: _state.activeUid,
+          vehicleId: vehicle.id,
+          log: log,
+          updatedVehicle: updatedVehicle,
+          newOdometerLog: newOdoLog,
+        );
+        if (_isDisposed || epoch != _workspaceEpoch) return false;
+
+        final List<FuelLog> nextFuelLogs = WorkspaceOrdering.sortFuelLogs(
+          <FuelLog>[
+            ..._state.fuelLogs.where((FuelLog f) => f.id != log.id),
+            log,
+          ],
+        );
+        final Vehicle effectiveVehicle = updatedVehicle ?? vehicle;
+        _applyLocalSnapshot(
+          _state.snapshot.copyWith(
+            vehicle: effectiveVehicle,
+            odometerLogs: nextOdoLogs,
+            fuelLogs: nextFuelLogs,
+          ),
+          epoch: epoch,
+        );
+        if (updatedVehicle != null) {
+          await _rescheduleNotificationsFromParts(
+            epoch: epoch,
+            vehicle: effectiveVehicle,
+            preferences: _state.preferences,
+            planItems: _state.planItems,
+            odometerLogs: nextOdoLogs,
+          );
+        }
+        if (_isDisposed || epoch != _workspaceEpoch) return false;
+
+        _setStatusMessage(
+          existingLog == null
+              ? 'Tanqueada registrada correctamente.'
+              : 'Tanqueada actualizada correctamente.',
+          epoch: epoch,
+        );
+        return true;
+      },
+    );
+  }
+
+  /// Deletes a [FuelLog] entry.
+  Future<bool> deleteFuelLog(FuelLog log) {
+    return _runMutation<bool>(
+      fallbackResult: false,
+      fallbackError: 'No se pudo eliminar la tanqueada.',
+      action: (int epoch) async {
+        final Vehicle? vehicle = _state.vehicle;
+        if (vehicle == null) return false;
+        await _activeRepository.deleteFuelLog(
+          uid: _state.activeUid,
+          vehicleId: vehicle.id,
+          fuelLogId: log.id,
+        );
+        if (_isDisposed || epoch != _workspaceEpoch) return false;
+        final List<FuelLog> nextFuelLogs = WorkspaceOrdering.sortFuelLogs(
+          _state.fuelLogs.where((FuelLog f) => f.id != log.id),
+        );
+        _applyLocalSnapshot(
+          _state.snapshot.copyWith(fuelLogs: nextFuelLogs),
+          epoch: epoch,
+        );
+        _setStatusMessage('Tanqueada eliminada.', epoch: epoch);
+        return true;
+      },
+    );
+  }
+
+  /// Saves a custom spare part or price/brand override for a built-in part.
+  Future<bool> saveCustomPart(SparePartItem item, {bool isNew = false}) {
+    return _runMutation<bool>(
+      fallbackResult: false,
+      fallbackError: 'No se pudo guardar el repuesto.',
+      action: (int epoch) async {
+        final Vehicle? vehicle = _state.vehicle;
+        if (vehicle == null) return false;
+        final DateTime utcNow = _utcNowMillis();
+        final Set<String> existingIds = _state.customParts
+            .map((SparePartItem p) => p.id)
+            .toSet();
+        final String id = (isNew || item.id.trim().isEmpty)
+            ? generateUniqueDocId('part', existingIds)
+            : item.id.trim();
+        final SparePartItem? existing = _state.customParts
+            .cast<SparePartItem?>()
+            .firstWhere(
+              (SparePartItem? p) => p?.id == id,
+              orElse: () => null,
+            );
+        final SparePartItem normalized = item.copyWith(
+          id: id,
+          name: item.name.trim(),
+          oemCode: item.oemCode.trim(),
+          aftermarketEquivalents: item.aftermarketEquivalents.trim(),
+          specDetail: item.specDetail.trim(),
+          unitLabel: item.unitLabel.trim().isEmpty ? 'ud' : item.unitLabel.trim(),
+          preferredBrand: item.preferredBrand.trim(),
+          buyingTip: item.buyingTip.trim(),
+          createdAt: existing?.createdAt ?? utcNow,
+          updatedAt: utcNow,
+        );
+        _throwIfInvalid(
+          DomainValidators.validateSparePartItem(normalized),
+          context: 'saveCustomPart',
+        );
+
+        await _activeRepository.upsertPartCatalogItem(
+          _state.activeUid,
+          vehicle.id,
+          normalized,
+        );
+        if (_isDisposed || epoch != _workspaceEpoch) return false;
+        final List<SparePartItem> nextParts = WorkspaceOrdering.sortParts(
+          <SparePartItem>[
+            ..._state.customParts.where((SparePartItem p) => p.id != normalized.id),
+            normalized,
+          ],
+        );
+        _applyLocalSnapshot(
+          _state.snapshot.copyWith(customParts: nextParts),
+          epoch: epoch,
+        );
+        _setStatusMessage('Catálogo de repuestos actualizado.', epoch: epoch);
+        return true;
+      },
+    );
+  }
+
+  /// Deletes a custom part or reverts a built-in part override.
+  Future<bool> deleteCustomPart(String partId) {
+    return _runMutation<bool>(
+      fallbackResult: false,
+      fallbackError: 'No se pudo eliminar el repuesto.',
+      action: (int epoch) async {
+        final Vehicle? vehicle = _state.vehicle;
+        if (vehicle == null) return false;
+        await _activeRepository.deletePartCatalogItem(
+          _state.activeUid,
+          vehicle.id,
+          partId,
+        );
+        if (_isDisposed || epoch != _workspaceEpoch) return false;
+        final List<SparePartItem> nextParts = WorkspaceOrdering.sortParts(
+          _state.customParts.where((SparePartItem p) => p.id != partId),
+        );
+        _applyLocalSnapshot(
+          _state.snapshot.copyWith(customParts: nextParts),
+          epoch: epoch,
+        );
+        _setStatusMessage('Repuesto eliminado.', epoch: epoch);
+        return true;
+      },
+    );
+  }
+
+  /// Creates or updates a [CheckItem] ("Por revisar").
+  Future<bool> saveCheckItem(CheckItem item, {bool isNew = false}) {
+    return _runMutation<bool>(
+      fallbackResult: false,
+      fallbackError: 'No se pudo guardar el punto por revisar.',
+      action: (int epoch) async {
+        final Vehicle? vehicle = _state.vehicle;
+        if (vehicle == null) return false;
+        final DateTime utcNow = _utcNowMillis();
+        final Set<String> existingIds = _state.checkItems
+            .map((CheckItem c) => c.id)
+            .toSet();
+        final String id = (isNew || item.id.trim().isEmpty)
+            ? generateUniqueDocId('chk', existingIds)
+            : item.id.trim();
+        final CheckItem? existing = _state.checkItems
+            .cast<CheckItem?>()
+            .firstWhere((CheckItem? c) => c?.id == id, orElse: () => null);
+        final CheckItem normalized = item.copyWith(
+          id: id,
+          title: item.title.trim(),
+          reportedDate: normalizeCalendarDate(item.reportedDate, utc: true),
+          notes: item.notes.trim(),
+          createdAt: existing?.createdAt ?? utcNow,
+          updatedAt: utcNow,
+        );
+        _throwIfInvalid(
+          DomainValidators.validateCheckItem(normalized),
+          context: 'saveCheckItem',
+        );
+
+        await _activeRepository.upsertCheckItem(
+          _state.activeUid,
+          vehicle.id,
+          normalized,
+        );
+        if (_isDisposed || epoch != _workspaceEpoch) return false;
+        final List<CheckItem> next = WorkspaceOrdering.sortCheckItems(<CheckItem>[
+          ..._state.checkItems.where((CheckItem c) => c.id != normalized.id),
+          normalized,
+        ]);
+        _applyLocalSnapshot(
+          _state.snapshot.copyWith(checkItems: next),
+          epoch: epoch,
+        );
+        _setStatusMessage(
+          isNew ? 'Punto agregado a Por revisar.' : 'Punto actualizado.',
+          epoch: epoch,
+        );
+        return true;
+      },
+    );
+  }
+
+  /// Toggles a [CheckItem] between open and resolved.
+  Future<bool> toggleCheckItemResolved(CheckItem item, bool resolved) {
+    final DateTime utcNow = _utcNowMillis();
+    final CheckItem updated = resolved
+        ? item.copyWith(
+            status: CheckItemStatus.resolved,
+            resolvedAt: utcNow,
+            updatedAt: utcNow,
+          )
+        : item.copyWith(
+            status: CheckItemStatus.open,
+            clearResolvedRecordId: true,
+            clearResolvedAt: true,
+            updatedAt: utcNow,
+          );
+    return saveCheckItem(updated);
+  }
+
+  /// Deletes a [CheckItem] by [checkId].
+  Future<bool> deleteCheckItem(String checkId) {
+    return _runMutation<bool>(
+      fallbackResult: false,
+      fallbackError: 'No se pudo eliminar el punto por revisar.',
+      action: (int epoch) async {
+        final Vehicle? vehicle = _state.vehicle;
+        if (vehicle == null) return false;
+        await _activeRepository.deleteCheckItem(
+          _state.activeUid,
+          vehicle.id,
+          checkId,
+        );
+        if (_isDisposed || epoch != _workspaceEpoch) return false;
+        final List<CheckItem> next = WorkspaceOrdering.sortCheckItems(
+          _state.checkItems.where((CheckItem c) => c.id != checkId),
+        );
+        _applyLocalSnapshot(
+          _state.snapshot.copyWith(checkItems: next),
+          epoch: epoch,
+        );
+        _setStatusMessage('Punto eliminado.', epoch: epoch);
+        return true;
+      },
+    );
+  }
+
+  /// Creates or updates a [Workshop] directory entry.
+  Future<bool> saveWorkshop(Workshop workshop, {bool isNew = false}) {
+    return _runMutation<bool>(
+      fallbackResult: false,
+      fallbackError: 'No se pudo guardar el taller.',
+      action: (int epoch) async {
+        final Vehicle? vehicle = _state.vehicle;
+        if (vehicle == null) return false;
+        final DateTime utcNow = _utcNowMillis();
+        final Set<String> existingIds = _state.workshops
+            .map((Workshop w) => w.id)
+            .toSet();
+        final String id = (isNew || workshop.id.trim().isEmpty)
+            ? generateUniqueDocId('shop', existingIds)
+            : workshop.id.trim();
+        final Workshop? existing = _state.workshops
+            .cast<Workshop?>()
+            .firstWhere((Workshop? w) => w?.id == id, orElse: () => null);
+        final List<String> cleanSpecs = workshop.specialties
+            .map((String s) => s.trim())
+            .where((String s) => s.isNotEmpty)
+            .toSet()
+            .take(AppConstants.maxWorkshopSpecialties)
+            .toList(growable: false);
+        final Workshop normalized = workshop.copyWith(
+          id: id,
+          name: workshop.name.trim(),
+          district: workshop.district.trim(),
+          address: workshop.address.trim(),
+          phone: workshop.phone.trim(),
+          whatsapp: workshop.whatsapp.trim(),
+          specialties: cleanSpecs,
+          notes: workshop.notes.trim(),
+          createdAt: existing?.createdAt ?? utcNow,
+          updatedAt: utcNow,
+        );
+        _throwIfInvalid(
+          DomainValidators.validateWorkshop(normalized),
+          context: 'saveWorkshop',
+        );
+
+        await _activeRepository.upsertWorkshop(
+          _state.activeUid,
+          vehicle.id,
+          normalized,
+        );
+        if (_isDisposed || epoch != _workspaceEpoch) return false;
+        final List<Workshop> next = WorkspaceOrdering.sortWorkshops(<Workshop>[
+          ..._state.workshops.where((Workshop w) => w.id != normalized.id),
+          normalized,
+        ]);
+        _applyLocalSnapshot(
+          _state.snapshot.copyWith(workshops: next),
+          epoch: epoch,
+        );
+        _setStatusMessage(
+          isNew ? 'Taller guardado en tu directorio.' : 'Taller actualizado.',
+          epoch: epoch,
+        );
+        return true;
+      },
+    );
+  }
+
+  /// Deletes a [Workshop] by [workshopId].
+  Future<bool> deleteWorkshop(String workshopId) {
+    return _runMutation<bool>(
+      fallbackResult: false,
+      fallbackError: 'No se pudo eliminar el taller.',
+      action: (int epoch) async {
+        final Vehicle? vehicle = _state.vehicle;
+        if (vehicle == null) return false;
+        await _activeRepository.deleteWorkshop(
+          _state.activeUid,
+          vehicle.id,
+          workshopId,
+        );
+        if (_isDisposed || epoch != _workspaceEpoch) return false;
+        final List<Workshop> next = WorkspaceOrdering.sortWorkshops(
+          _state.workshops.where((Workshop w) => w.id != workshopId),
+        );
+        _applyLocalSnapshot(
+          _state.snapshot.copyWith(workshops: next),
+          epoch: epoch,
+        );
+        _setStatusMessage('Taller eliminado.', epoch: epoch);
+        return true;
+      },
+    );
+  }
+
+  /// Uploads an image or PDF attachment to Cloud Storage (or memory in Preview
+  /// Mode), optionally compressing images client-side. Returns `null` on error.
+  Future<AttachmentRef?> uploadAttachment({
+    required Uint8List rawBytes,
+    required String filename,
+    String? mimeType,
+    String label = '',
+    bool compressImage = true,
+    void Function(double progress)? onProgress,
+  }) async {
+    final Vehicle? vehicle = _state.vehicle;
+    if (vehicle == null) return null;
+    if (rawBytes.isEmpty) {
+      _captureError(
+        GarageValidationException.single(
+          const ValidationError(
+            field: 'attachment',
+            message: 'El archivo seleccionado está vacío.',
+            code: 'empty_file',
+          ),
+          context: 'uploadAttachment',
+        ),
+        fallbackMessage: 'No se pudo subir el adjunto.',
+      );
+      return null;
+    }
+    final String resolvedMime = AttachmentProcessor.inferMimeType(
+      filename,
+      fallback: mimeType,
+    );
+    final ({Uint8List bytes, String filename, String mimeType}) processed =
+        AttachmentProcessor.processForUpload(
+          bytes: rawBytes,
+          filename: filename,
+          mimeType: resolvedMime,
+          compressImage: compressImage,
+        );
+    if (processed.bytes.length > AppConstants.maxAttachmentBytes) {
+      _captureError(
+        GarageValidationException.single(
+          const ValidationError(
+            field: 'attachment',
+            message: 'El archivo supera el límite máximo de 10 MB.',
+            code: 'file_too_large',
+          ),
+          context: 'uploadAttachment',
+        ),
+        fallbackMessage: 'El archivo supera el límite de 10 MB.',
+      );
+      return null;
+    }
+    return _runSync<AttachmentRef?>(
+      fallbackResult: null,
+      fallbackError:
+          'No se pudo subir el archivo. Verifica tu conexión a internet e inténtalo de nuevo.',
+      action: (int _) async {
+        final String attachmentId = generateUniqueDocId(
+          'att',
+          const <String>{},
+        );
+        final AttachmentRef uploaded = await _activeAttachmentRepository
+            .uploadAttachment(
+              uid: _state.activeUid,
+              vehicleId: vehicle.id,
+              attachmentId: attachmentId,
+              payload: AttachmentUploadPayload(
+                bytes: processed.bytes,
+                filename: processed.filename,
+                mimeType: processed.mimeType,
+                label: label.trim(),
+              ),
+              onProgress: onProgress,
+            );
+        return uploaded;
+      },
+    );
+  }
+
+  /// Downloads raw bytes for an [AttachmentRef] (for preview zoom viewer).
+  Future<Uint8List> downloadAttachmentBytes(AttachmentRef ref) {
+    return _activeAttachmentRepository.downloadBytes(ref);
+  }
+
+  /// Downloads and shares (Android) or downloads (Web) an attachment file.
+  Future<bool> shareOrDownloadAttachment(AttachmentRef ref) {
+    return _runSync<bool>(
+      fallbackResult: false,
+      fallbackError:
+          'No se pudo descargar el archivo. Verifica tu conexión e inténtalo nuevamente.',
+      action: (int epoch) async {
+        final Uint8List bytes = await _activeAttachmentRepository.downloadBytes(
+          ref,
+        );
+        await _fileExportPlatform.shareOrDownloadBytes(
+          filename: ref.name,
+          bytes: bytes,
+          mimeType: ref.mimeType,
+        );
+        if (_isDisposed || epoch != _workspaceEpoch) return false;
+        _setStatusMessage('Archivo "${ref.name}" listo.', epoch: epoch);
+        return true;
+      },
+    );
+  }
+
+  /// Best-effort deletion of a stored attachment binary.
+  Future<void> deleteAttachment(AttachmentRef ref) async {
+    try {
+      await _activeAttachmentRepository.deleteAttachment(ref);
+    } catch (_) {
+      // Best-effort cleanup; never blocks metadata update.
+    }
   }
 
   /// Generates and delivers a single-item RFC 5545 `.ics` calendar event.
@@ -1411,7 +2276,34 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  /// Generates and delivers a versioned full JSON workspace backup.
+  /// Generates and delivers an RFC 4180 UTF-8 BOM CSV of GLP/Gasolina fills.
+  Future<bool> exportFuelCsv() {
+    return _runSync<bool>(
+      fallbackResult: false,
+      fallbackError: 'No se pudo exportar el historial de tanqueadas CSV.',
+      action: (int epoch) async {
+        final String csv = _exportService.generateFuelCsv(
+          fuelLogs: _state.fuelLogs,
+        );
+        await _fileExportPlatform.shareOrDownloadText(
+          filename: 'garage_tanqueadas.csv',
+          content: csv,
+          mimeType: 'text/csv; charset=utf-8',
+        );
+        if (_isDisposed || epoch != _workspaceEpoch) {
+          return false;
+        }
+        _setStatusMessage(
+          'Tanqueadas CSV exportadas correctamente.',
+          epoch: epoch,
+        );
+        return true;
+      },
+    );
+  }
+
+  /// Generates and delivers a versioned full JSON v2 workspace backup
+  /// (lightweight metadata & Storage paths only — zero base64 blobs).
   Future<bool> exportBackupJson() {
     return _runSync<bool>(
       fallbackResult: false,
@@ -1428,12 +2320,16 @@ class AppController extends ChangeNotifier {
           maintenancePlan: _state.planItems,
           maintenanceRecords: _state.records,
           odometerLogs: _state.odometerLogs,
+          fuelLogs: _state.fuelLogs,
+          partCatalog: _state.customParts,
+          checkItems: _state.checkItems,
+          workshops: _state.workshops,
         );
         final String jsonText = _exportService.generateBackupJson(
           bundle: bundle,
         );
         await _fileExportPlatform.shareOrDownloadText(
-          filename: 'garage_respaldo_v1.json',
+          filename: 'garage_respaldo_v2.json',
           content: jsonText,
           mimeType: 'application/json; charset=utf-8',
         );
@@ -1441,7 +2337,7 @@ class AppController extends ChangeNotifier {
           return false;
         }
         _setStatusMessage(
-          'Respaldo JSON exportado correctamente.',
+          'Respaldo JSON v2 exportado correctamente.',
           epoch: epoch,
         );
         return true;
@@ -1449,8 +2345,9 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  /// Generates and delivers an offline printable PDF lifecycle dossier.
-  Future<bool> exportPdfReport() {
+  /// Generates and delivers an offline printable PDF lifecycle dossier,
+  /// optionally fetching and embedding receipt image attachments.
+  Future<bool> exportPdfReport({bool includeReceiptPhotos = false}) {
     return _runSync<bool>(
       fallbackResult: false,
       fallbackError: 'No se pudo generar el reporte PDF.',
@@ -1463,6 +2360,40 @@ class AppController extends ChangeNotifier {
           records: _state.records,
           odometerLogs: _state.odometerLogs,
         );
+        final FuelAnalyticsSummary allTimeFuel = computeFuelAnalytics(
+          fuelLogs: _state.fuelLogs,
+          odometerLogs: _state.odometerLogs,
+          tankCapacityLiters: vehicle.glpTankCapacityLiters,
+        );
+        final TcoAnalyticsSummary allTimeTco = computeTcoAnalytics(
+          records: _state.records,
+          fuelLogs: _state.fuelLogs,
+          odometerLogs: _state.odometerLogs,
+        );
+
+        final Map<String, Uint8List> attachmentImages = <String, Uint8List>{};
+        if (includeReceiptPhotos) {
+          for (final MaintenanceRecord record in _state.records) {
+            for (final AttachmentRef att in record.attachments) {
+              if (!att.isImage) continue;
+              try {
+                final Uint8List raw = await _activeAttachmentRepository
+                    .downloadBytes(att);
+                final Uint8List? embeddable =
+                    AttachmentProcessor.ensurePdfEmbeddableImage(
+                      raw,
+                      att.mimeType,
+                    );
+                if (embeddable != null) {
+                  attachmentImages[att.storagePath] = embeddable;
+                }
+              } catch (_) {
+                // Skip unreadable/offline receipt images gracefully.
+              }
+            }
+          }
+        }
+
         final Uint8List pdfBytes = await _exportService.generatePdfReport(
           vehicle: vehicle,
           preferences: _state.preferences,
@@ -1472,6 +2403,9 @@ class AppController extends ChangeNotifier {
           now: _clock(),
           citvSchedule: _state.citvSchedule,
           milestoneRadar: _state.milestoneRadar,
+          fuelAnalytics: allTimeFuel,
+          tcoAnalytics: allTimeTco,
+          attachmentImages: attachmentImages,
         );
         if (_isDisposed || epoch != _workspaceEpoch) {
           return false;
@@ -1555,6 +2489,10 @@ class AppController extends ChangeNotifier {
             odometerLogs: WorkspaceOrdering.sortOdometerLogs(
               bundle.odometerLogs,
             ),
+            fuelLogs: WorkspaceOrdering.sortFuelLogs(bundle.fuelLogs),
+            customParts: WorkspaceOrdering.sortParts(bundle.partCatalog),
+            checkItems: WorkspaceOrdering.sortCheckItems(bundle.checkItems),
+            workshops: WorkspaceOrdering.sortWorkshops(bundle.workshops),
           );
 
           GarageSnapshot authoritative = fallbackSnapshot;
@@ -1935,8 +2873,37 @@ bool _sameVehicleMs(Vehicle? a, Vehicle? b) {
       _sameDateMs(a.lastOdometerDate, b.lastOdometerDate) &&
       a.avgKmPerDay == b.avgKmPerDay &&
       a.baselineCompleted == b.baselineCompleted &&
+      a.glpSystemBrand == b.glpSystemBrand &&
+      a.glpTankBrand == b.glpTankBrand &&
+      a.glpTankSerial == b.glpTankSerial &&
+      a.glpTankCapacityLiters == b.glpTankCapacityLiters &&
+      _sameDateMs(a.glpTankManufactureDate, b.glpTankManufactureDate) &&
+      a.soatProvider == b.soatProvider &&
+      a.soatPolicyNumber == b.soatPolicyNumber &&
+      a.insuranceProvider == b.insuranceProvider &&
+      a.insurancePolicyNumber == b.insurancePolicyNumber &&
+      a.roadsidePhone == b.roadsidePhone &&
+      _sameAttachmentsMs(a.vaultAttachments, b.vaultAttachments) &&
       _sameDateMs(a.createdAt, b.createdAt) &&
       _sameDateMs(a.updatedAt, b.updatedAt);
+}
+
+bool _sameAttachmentMs(AttachmentRef a, AttachmentRef b) {
+  return a.id == b.id &&
+      a.name == b.name &&
+      a.storagePath == b.storagePath &&
+      a.mimeType == b.mimeType &&
+      a.sizeBytes == b.sizeBytes &&
+      a.label == b.label &&
+      _sameDateMs(a.uploadedAt, b.uploadedAt);
+}
+
+bool _sameAttachmentsMs(List<AttachmentRef> a, List<AttachmentRef> b) {
+  if (a.length != b.length) return false;
+  for (int i = 0; i < a.length; i++) {
+    if (!_sameAttachmentMs(a[i], b[i])) return false;
+  }
+  return true;
 }
 
 bool _samePlanItemMs(MaintenancePlanItem a, MaintenancePlanItem b) {
@@ -1989,6 +2956,7 @@ bool _sameRecordMs(MaintenanceRecord a, MaintenanceRecord b) {
       a.partsCost != b.partsCost ||
       a.totalCost != b.totalCost ||
       a.notes != b.notes ||
+      !_sameAttachmentsMs(a.attachments, b.attachments) ||
       !_sameDateMs(a.createdAt, b.createdAt) ||
       !_sameDateMs(a.updatedAt, b.updatedAt) ||
       a.parts.length != b.parts.length ||
@@ -2028,10 +2996,119 @@ bool _sameOdometerLogsMs(List<OdometerLog> a, List<OdometerLog> b) {
   return true;
 }
 
+bool _sameFuelLogMs(FuelLog a, FuelLog b) {
+  return a.id == b.id &&
+      _sameDateMs(a.date, b.date) &&
+      a.odometerKm == b.odometerKm &&
+      a.fuelKind == b.fuelKind &&
+      a.octane == b.octane &&
+      a.volumeGallons == b.volumeGallons &&
+      a.inputUnit == b.inputUnit &&
+      a.totalCost == b.totalCost &&
+      a.pricePerGallon == b.pricePerGallon &&
+      a.fullTank == b.fullTank &&
+      a.station == b.station &&
+      a.notes == b.notes &&
+      _sameDateMs(a.createdAt, b.createdAt) &&
+      _sameDateMs(a.updatedAt, b.updatedAt);
+}
+
+bool _sameFuelLogsMs(List<FuelLog> a, List<FuelLog> b) {
+  if (a.length != b.length) return false;
+  for (int i = 0; i < a.length; i++) {
+    if (!_sameFuelLogMs(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+bool _sameSparePartMs(SparePartItem a, SparePartItem b) {
+  return a.id == b.id &&
+      a.catalogKey == b.catalogKey &&
+      a.name == b.name &&
+      a.category == b.category &&
+      a.oemCode == b.oemCode &&
+      a.aftermarketEquivalents == b.aftermarketEquivalents &&
+      a.specDetail == b.specDetail &&
+      a.defaultQuantity == b.defaultQuantity &&
+      a.unitLabel == b.unitLabel &&
+      a.referencePricePen == b.referencePricePen &&
+      a.lastPaidPricePen == b.lastPaidPricePen &&
+      a.preferredBrand == b.preferredBrand &&
+      a.buyingTip == b.buyingTip &&
+      a.linkedPlanTemplateKey == b.linkedPlanTemplateKey &&
+      a.includeIn120kList == b.includeIn120kList &&
+      a.isCustom == b.isCustom &&
+      _sameDateMs(a.createdAt, b.createdAt) &&
+      _sameDateMs(a.updatedAt, b.updatedAt);
+}
+
+bool _samePartsMs(List<SparePartItem> a, List<SparePartItem> b) {
+  if (a.length != b.length) return false;
+  for (int i = 0; i < a.length; i++) {
+    if (!_sameSparePartMs(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+bool _sameCheckItemMs(CheckItem a, CheckItem b) {
+  return a.id == b.id &&
+      a.title == b.title &&
+      a.category == b.category &&
+      a.priority == b.priority &&
+      a.status == b.status &&
+      _sameDateMs(a.reportedDate, b.reportedDate) &&
+      a.reportedOdometerKm == b.reportedOdometerKm &&
+      a.notes == b.notes &&
+      a.resolvedRecordId == b.resolvedRecordId &&
+      _sameDateMs(a.resolvedAt, b.resolvedAt) &&
+      _sameDateMs(a.createdAt, b.createdAt) &&
+      _sameDateMs(a.updatedAt, b.updatedAt);
+}
+
+bool _sameCheckItemsMs(List<CheckItem> a, List<CheckItem> b) {
+  if (a.length != b.length) return false;
+  for (int i = 0; i < a.length; i++) {
+    if (!_sameCheckItemMs(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+bool _sameWorkshopMs(Workshop a, Workshop b) {
+  if (a.id != b.id ||
+      a.name != b.name ||
+      a.district != b.district ||
+      a.address != b.address ||
+      a.phone != b.phone ||
+      a.whatsapp != b.whatsapp ||
+      a.isFavorite != b.isFavorite ||
+      a.notes != b.notes ||
+      !_sameDateMs(a.createdAt, b.createdAt) ||
+      !_sameDateMs(a.updatedAt, b.updatedAt) ||
+      a.specialties.length != b.specialties.length) {
+    return false;
+  }
+  for (int i = 0; i < a.specialties.length; i++) {
+    if (a.specialties[i] != b.specialties[i]) return false;
+  }
+  return true;
+}
+
+bool _sameWorkshopsMs(List<Workshop> a, List<Workshop> b) {
+  if (a.length != b.length) return false;
+  for (int i = 0; i < a.length; i++) {
+    if (!_sameWorkshopMs(a[i], b[i])) return false;
+  }
+  return true;
+}
+
 bool _sameSnapshotMs(GarageSnapshot a, GarageSnapshot b) {
   return _samePreferencesMs(a.preferences, b.preferences) &&
       _sameVehicleMs(a.vehicle, b.vehicle) &&
       _samePlanItemsMs(a.planItems, b.planItems) &&
       _sameRecordsMs(a.records, b.records) &&
-      _sameOdometerLogsMs(a.odometerLogs, b.odometerLogs);
+      _sameOdometerLogsMs(a.odometerLogs, b.odometerLogs) &&
+      _sameFuelLogsMs(a.fuelLogs, b.fuelLogs) &&
+      _samePartsMs(a.customParts, b.customParts) &&
+      _sameCheckItemsMs(a.checkItems, b.checkItems) &&
+      _sameWorkshopsMs(a.workshops, b.workshops);
 }

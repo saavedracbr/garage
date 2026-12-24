@@ -168,6 +168,7 @@ enum MaintenanceRecordType {
 enum OdometerLogSource {
   manual('manual', 'Actualización manual'),
   maintenance('maintenance', 'Mantenimiento'),
+  fuel('fuel', 'Tanqueada'),
   onboarding('onboarding', 'Línea base'),
   import('import', 'Importación');
 
@@ -317,6 +318,94 @@ enum AppThemePreference {
   static AppThemePreference? tryFromWire(String? value) {
     if (value == null) return null;
     for (final AppThemePreference item in values) {
+      if (item.wireValue == value) return item;
+    }
+    return null;
+  }
+}
+
+/// Fuel type for bi-combustible GLP/Gasolina fill-ups.
+enum FuelKind {
+  glp('glp', 'GLP'),
+  gasoline('gasoline', 'Gasolina');
+
+  const FuelKind(this.wireValue, this.labelEs);
+
+  final String wireValue;
+  final String labelEs;
+
+  String toWire() => wireValue;
+
+  static FuelKind fromWire(String value) {
+    final FuelKind? parsed = tryFromWire(value);
+    if (parsed == null) {
+      throw FormatException('Valor inválido para FuelKind: "$value"');
+    }
+    return parsed;
+  }
+
+  static FuelKind? tryFromWire(String? value) {
+    if (value == null) return null;
+    for (final FuelKind item in values) {
+      if (item.wireValue == value) return item;
+    }
+    return null;
+  }
+}
+
+/// Original volume unit selected by the user when logging a fill-up.
+enum FuelVolumeUnit {
+  gallons('gal', 'Galones', 'gal'),
+  liters('l', 'Litros', 'L');
+
+  const FuelVolumeUnit(this.wireValue, this.labelEs, this.shortLabel);
+
+  final String wireValue;
+  final String labelEs;
+  final String shortLabel;
+
+  String toWire() => wireValue;
+
+  static FuelVolumeUnit fromWire(String value) {
+    final FuelVolumeUnit? parsed = tryFromWire(value);
+    if (parsed == null) {
+      throw FormatException('Valor inválido para FuelVolumeUnit: "$value"');
+    }
+    return parsed;
+  }
+
+  static FuelVolumeUnit? tryFromWire(String? value) {
+    if (value == null) return null;
+    for (final FuelVolumeUnit item in values) {
+      if (item.wireValue == value) return item;
+    }
+    return null;
+  }
+}
+
+/// Status of a pending symptom or check item ("Por revisar").
+enum CheckItemStatus {
+  open('open', 'Pendiente'),
+  resolved('resolved', 'Resuelto');
+
+  const CheckItemStatus(this.wireValue, this.labelEs);
+
+  final String wireValue;
+  final String labelEs;
+
+  String toWire() => wireValue;
+
+  static CheckItemStatus fromWire(String value) {
+    final CheckItemStatus? parsed = tryFromWire(value);
+    if (parsed == null) {
+      throw FormatException('Valor inválido para CheckItemStatus: "$value"');
+    }
+    return parsed;
+  }
+
+  static CheckItemStatus? tryFromWire(String? value) {
+    if (value == null) return null;
+    for (final CheckItemStatus item in values) {
       if (item.wireValue == value) return item;
     }
     return null;

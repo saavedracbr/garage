@@ -7,6 +7,7 @@ import '../../config/app_constants.dart';
 import '../../domain/domain.dart';
 import '../../state/app_controller.dart';
 import '../theme/app_theme.dart';
+import 'attachment_gallery.dart';
 
 /// Opens the create/edit maintenance record modal bottom sheet.
 Future<bool?> showRecordFormSheet(
@@ -14,6 +15,7 @@ Future<bool?> showRecordFormSheet(
   required AppController controller,
   MaintenanceRecord? existingRecord,
   MaintenanceRecord? initialDraft,
+  String? sourceCheckItemId,
 }) {
   return showModalBottomSheet<bool>(
     context: context,
@@ -25,6 +27,7 @@ Future<bool?> showRecordFormSheet(
         controller: controller,
         existingRecord: existingRecord,
         initialDraft: initialDraft,
+        sourceCheckItemId: sourceCheckItemId,
       );
     },
   );
@@ -69,18 +72,21 @@ class _PartDraftRow {
 }
 
 /// Create/edit sheet for maintenance records with itemized fractional parts,
-/// automatic `S/` cost computation, and linked lifecycle plan synchronization.
+/// automatic `S/` cost computation, quick combos, catalog picker, attachments,
+/// and linked lifecycle plan synchronization.
 class RecordFormSheet extends StatefulWidget {
   const RecordFormSheet({
     super.key = const Key('record_form_sheet'),
     required this.controller,
     this.existingRecord,
     this.initialDraft,
+    this.sourceCheckItemId,
   });
 
   final AppController controller;
   final MaintenanceRecord? existingRecord;
   final MaintenanceRecord? initialDraft;
+  final String? sourceCheckItemId;
 
   @override
   State<RecordFormSheet> createState() => _RecordFormSheetState();
@@ -90,6 +96,7 @@ class _RecordFormSheetState extends State<RecordFormSheet> {
   late final TextEditingController _titleController;
   late final TextEditingController _odometerController;
   late final TextEditingController _workshopController;
+  late final FocusNode _workshopFocusNode;
   late final TextEditingController _laborController;
   late final TextEditingController _notesController;
 
@@ -98,6 +105,7 @@ class _RecordFormSheetState extends State<RecordFormSheet> {
   late MaintenanceCategory _category;
   late Set<String> _linkedPlanItemIds;
   late List<_PartDraftRow> _parts;
+  late List<AttachmentRef> _attachments;
 
   bool _isSaving = false;
   String? _validationError;
@@ -118,6 +126,7 @@ class _RecordFormSheetState extends State<RecordFormSheet> {
           '${source?.odometerKm ?? vehicle?.currentOdometerKm ?? AppConstants.defaultBaselineOdometerKm}',
     );
     _workshopController = TextEditingController(text: source?.workshop ?? '');
+    _workshopFocusNode = FocusNode();
     _laborController = TextEditingController(
       text: source != null && source.laborCost > 0
           ? source.laborCost.toStringAsFixed(2)
@@ -131,6 +140,9 @@ class _RecordFormSheetState extends State<RecordFormSheet> {
     _linkedPlanItemIds = <String>{
       ...?source?.linkedPlanItemIds,
     };
+    _attachments = List<AttachmentRef>.of(
+      source?.attachments ?? const <AttachmentRef>[],
+    );
 
     _parts = <_PartDraftRow>[
       if (source != null)
@@ -157,6 +169,7 @@ class _RecordFormSheetState extends State<RecordFormSheet> {
     _titleController.dispose();
     _odometerController.dispose();
     _workshopController.dispose();
+    _workshopFocusNode.dispose();
     _laborController.dispose();
     _notesController.dispose();
     for (final _PartDraftRow row in _parts) {
@@ -331,6 +344,7 @@ class _RecordFormSheetState extends State<RecordFormSheet> {
       parts: builtParts,
       linkedPlanItemIds: _linkedPlanItemIds.toList(),
       notes: _notesController.text.trim(),
+      attachments: List<AttachmentRef>.unmodifiable(_attachments),
       createdAt: widget.existingRecord?.createdAt ?? utcNow,
       updatedAt: utcNow,
     );
@@ -354,6 +368,7 @@ class _RecordFormSheetState extends State<RecordFormSheet> {
     final bool ok = await widget.controller.saveRecord(
       draft: draft,
       existingRecord: widget.existingRecord,
+      sourceCheckItemId: widget.sourceCheckItemId,
     );
     if (!mounted) {
       return;
@@ -369,6 +384,140 @@ class _RecordFormSheetState extends State<RecordFormSheet> {
             widget.controller.state.errorMessage ??
             'No se pudo guardar el registro.';
       });
+    }
+  }
+
+  void _applyQuickCombo(MaintenanceQuickCombo combo) {
+    final Vehicle? vehicle = widget.controller.state.vehicle;
+    if (vehicle == null) return;
+    final MaintenanceRecord draft = combo.buildDraft(
+      vehicle: vehicle,
+      now: widget.controller.now,
+      catalog: widget.controller.state.mergedPartsCatalog,
+      planItems: widget.controller.state.planItems,
+    );
+    for (final _PartDraftRow row in _parts) {
+      row.quantityController.removeListener(_onCostFieldChanged);
+      row.unitCostController.removeListener(_onCostFieldChanged);
+      row.dispose();
+    }
+    final List<_PartDraftRow> nextParts = draft.parts
+        .map(
+          (MaintenancePart p) => _PartDraftRow(
+            name: p.name,
+            brand: p.brand,
+            partNumber: p.partNumber,
+            quantity: formatQuantity(p.quantity),
+            unitCost: p.unitCost.toStringAsFixed(2),
+          ),
+        )
+        .toList();
+    for (final _PartDraftRow row in nextParts) {
+      row.quantityController.addListener(_onCostFieldChanged);
+      row.unitCostController.addListener(_onCostFieldChanged);
+    }
+    setState(() {
+      _titleController.text = draft.title;
+      _type = draft.type;
+      _category = draft.category;
+      _parts = nextParts;
+      _linkedPlanItemIds = draft.linkedPlanItemIds.toSet();
+      _validationError = null;
+    });
+  }
+
+  void _appendPartFromModel(MaintenancePart part) {
+    if (_parts.length >= AppConstants.maxPartsPerRecord) {
+      setState(() {
+        _validationError =
+            'Máximo ${AppConstants.maxPartsPerRecord} repuestos por registro.';
+      });
+      return;
+    }
+    final _PartDraftRow row = _PartDraftRow(
+      name: part.name,
+      brand: part.brand,
+      partNumber: part.partNumber,
+      quantity: formatQuantity(part.quantity),
+      unitCost: part.unitCost.toStringAsFixed(2),
+    );
+    row.quantityController.addListener(_onCostFieldChanged);
+    row.unitCostController.addListener(_onCostFieldChanged);
+    setState(() {
+      _parts.add(row);
+      _validationError = null;
+    });
+  }
+
+  Future<void> _openCatalogPicker() async {
+    final List<SparePartItem> catalog =
+        widget.controller.state.mergedPartsCatalog;
+    final String currency = widget.controller.state.preferences.currency;
+    final SparePartItem? chosen = await showDialog<SparePartItem>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        String search = '';
+        return StatefulBuilder(
+          builder: (BuildContext ctx, void Function(void Function()) setSt) {
+            final String q = search.trim().toLowerCase();
+            final List<SparePartItem> matches = catalog
+                .where(
+                  (SparePartItem p) =>
+                      q.isEmpty ||
+                      p.name.toLowerCase().contains(q) ||
+                      p.oemCode.toLowerCase().contains(q) ||
+                      p.preferredBrand.toLowerCase().contains(q),
+                )
+                .toList();
+            return AlertDialog(
+              title: const Text('Elegir del catálogo'),
+              content: SizedBox(
+                width: 420,
+                height: 360,
+                child: Column(
+                  children: <Widget>[
+                    TextField(
+                      onChanged: (String v) => setSt(() => search = v),
+                      decoration: const InputDecoration(
+                        labelText: 'Buscar repuesto o OEM',
+                        prefixIcon: Icon(Icons.search),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: ListView.builder(
+                        itemCount: matches.length,
+                        itemBuilder: (BuildContext context, int i) {
+                          final SparePartItem p = matches[i];
+                          return ListTile(
+                            dense: true,
+                            title: Text(p.name),
+                            subtitle: Text(
+                              '${p.oemCode.isNotEmpty ? '${p.oemCode} • ' : ''}'
+                              '${formatPen(p.effectiveUnitPricePen, currency: currency)} / ${p.unitLabel}',
+                            ),
+                            onTap: () => Navigator.of(dialogContext).pop(p),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('Cerrar'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+    if (chosen != null) {
+      _appendPartFromModel(chosen.toMaintenancePart());
     }
   }
 
@@ -433,6 +582,14 @@ class _RecordFormSheetState extends State<RecordFormSheet> {
               item.active || _linkedPlanItemIds.contains(item.id),
         )
         .toList();
+    final List<String> workshopSuggestions = extractWorkshopSuggestions(
+      widget.controller.state.records,
+      widget.controller.state.workshops,
+    );
+    final List<MaintenancePart> frequentParts = extractFrequentParts(
+      widget.controller.state.records,
+      widget.controller.state.mergedPartsCatalog,
+    ).take(6).toList();
 
     return SafeArea(
       child: SingleChildScrollView(
@@ -452,7 +609,32 @@ class _RecordFormSheetState extends State<RecordFormSheet> {
                 fontWeight: FontWeight.w700,
               ),
             ),
-            const SizedBox(height: 16),
+            if (!_isEditing) ...<Widget>[
+              const SizedBox(height: 10),
+              Text(
+                'Combos rápidos',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: KiaRio2012PartsCatalog.quickCombos
+                    .map(
+                      (MaintenanceQuickCombo combo) => ActionChip(
+                        key: Key('record_combo_${combo.id}'),
+                        avatar: const Icon(Icons.bolt, size: 16),
+                        label: Text(combo.label),
+                        onPressed: () => _applyQuickCombo(combo),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ],
+            const SizedBox(height: 14),
             TextField(
               key: const Key('record_input_title'),
               controller: _titleController,
@@ -537,14 +719,72 @@ class _RecordFormSheetState extends State<RecordFormSheet> {
               },
             ),
             const SizedBox(height: 12),
-            TextField(
-              key: const Key('record_input_workshop'),
-              controller: _workshopController,
-              textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(
-                labelText: 'Taller / Proveedor (opcional)',
-                hintText: 'Nombre del taller o centro autorizado',
-              ),
+            RawAutocomplete<String>(
+              textEditingController: _workshopController,
+              focusNode: _workshopFocusNode,
+              optionsBuilder: (TextEditingValue value) {
+                final String q = value.text.trim().toLowerCase();
+                if (q.isEmpty) return workshopSuggestions;
+                return workshopSuggestions.where(
+                  (String s) => s.toLowerCase().contains(q),
+                );
+              },
+              onSelected: (String selection) {
+                _workshopController.text = selection;
+              },
+              fieldViewBuilder:
+                  (
+                    BuildContext ctx,
+                    TextEditingController fieldController,
+                    FocusNode focusNode,
+                    VoidCallback onSubmitted,
+                  ) {
+                    return TextField(
+                      key: const Key('record_input_workshop'),
+                      controller: fieldController,
+                      focusNode: focusNode,
+                      textCapitalization: TextCapitalization.words,
+                      onSubmitted: (_) => onSubmitted(),
+                      decoration: const InputDecoration(
+                        labelText: 'Taller / Proveedor (opcional)',
+                        hintText: 'Nombre del taller o centro autorizado',
+                      ),
+                    );
+                  },
+              optionsViewBuilder:
+                  (
+                    BuildContext ctx,
+                    AutocompleteOnSelected<String> onSelected,
+                    Iterable<String> options,
+                  ) {
+                    final List<String> list = options.toList();
+                    return Align(
+                      alignment: Alignment.topLeft,
+                      child: Material(
+                        elevation: 4,
+                        borderRadius: BorderRadius.circular(12),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            maxHeight: 200,
+                            maxWidth: 340,
+                          ),
+                          child: ListView.builder(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            shrinkWrap: true,
+                            itemCount: list.length,
+                            itemBuilder: (BuildContext context, int index) {
+                              final String option = list[index];
+                              return ListTile(
+                                dense: true,
+                                title: Text(option),
+                                onTap: () => onSelected(option),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    );
+                  },
             ),
             const SizedBox(height: 12),
             TextField(
@@ -572,14 +812,42 @@ class _RecordFormSheetState extends State<RecordFormSheet> {
                     fontWeight: FontWeight.w700,
                   ),
                 ),
-                OutlinedButton.icon(
-                  key: const Key('record_btn_add_part'),
-                  onPressed: _addPartRow,
-                  icon: const Icon(Icons.add),
-                  label: const Text('Agregar repuesto'),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: <Widget>[
+                    OutlinedButton.icon(
+                      key: const Key('record_btn_pick_catalog'),
+                      onPressed: _openCatalogPicker,
+                      icon: const Icon(Icons.inventory_2_outlined, size: 18),
+                      label: const Text('Elegir del catálogo'),
+                    ),
+                    OutlinedButton.icon(
+                      key: const Key('record_btn_add_part'),
+                      onPressed: _addPartRow,
+                      icon: const Icon(Icons.add),
+                      label: const Text('Agregar repuesto'),
+                    ),
+                  ],
                 ),
               ],
             ),
+            if (frequentParts.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: frequentParts
+                    .map(
+                      (MaintenancePart p) => ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text(p.name, maxLines: 1),
+                        onPressed: () => _appendPartFromModel(p),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ],
             const SizedBox(height: 8),
             for (int i = 0; i < _parts.length; i++)
               _buildPartCard(
@@ -662,6 +930,16 @@ class _RecordFormSheetState extends State<RecordFormSheet> {
                 }).toList(),
               ),
             ],
+            const SizedBox(height: 16),
+            AttachmentGallery(
+              controller: widget.controller,
+              attachments: _attachments,
+              maxCount: AppConstants.maxAttachmentsPerRecord,
+              title: 'Boletas y facturas',
+              onChanged: (List<AttachmentRef> next) {
+                setState(() => _attachments = next);
+              },
+            ),
             const SizedBox(height: 14),
             TextField(
               key: const Key('record_input_notes'),

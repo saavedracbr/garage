@@ -1,24 +1,26 @@
 import 'package:garage/config/app_constants.dart';
+import 'package:garage/domain/models/check_item.dart';
 import 'package:garage/domain/models/enums.dart';
+import 'package:garage/domain/models/fuel_log.dart';
 import 'package:garage/domain/models/maintenance_part.dart';
 import 'package:garage/domain/models/maintenance_plan_item.dart';
 import 'package:garage/domain/models/maintenance_record.dart';
 import 'package:garage/domain/models/odometer_log.dart';
 import 'package:garage/domain/models/user_preferences.dart';
 import 'package:garage/domain/models/vehicle.dart';
+import 'package:garage/domain/models/workshop.dart';
 import 'package:garage/domain/repositories/garage_repository.dart';
 
 /// Preloaded editable maintenance lifecycle template and zero-PII Preview Mode
 /// seed for the **Kia Rio Hatchback UB 2012 (1.4L Gamma G4FA AT Bi-combustible GLP, Lima, Perú)**.
 ///
 /// PRIVACY: NEVER contains real license plates, VINs, engine serial numbers,
-/// registration IDs, or personal emails. `plate`, `vin`, and `engineSerial`
-/// are ALWAYS `''`.
+/// registration IDs, GLP cylinder serials, phone numbers, or personal emails.
 abstract final class KiaRio2012GlpTemplate {
   /// Exact number of preloaded Kia Rio 2012 GLP maintenance rules.
-  static const int itemCount = 18;
+  static const int itemCount = 20;
 
-  /// Canonical ordered list of all 18 `templateKey` identifiers (`sortOrder 1..18`).
+  /// Canonical ordered list of all 20 `templateKey` identifiers (`sortOrder 1..20`).
   static const List<String> templateKeys = <String>[
     'engine_oil',
     'lpg_filters',
@@ -38,6 +40,8 @@ abstract final class KiaRio2012GlpTemplate {
     'battery_lifecycle',
     'soat',
     'citv',
+    'stag_r02_diaphragms',
+    'glp_tank_retest',
   ];
 
   /// Critical template keys monitored closely by the 120,000 km Milestone Radar.
@@ -52,6 +56,28 @@ abstract final class KiaRio2012GlpTemplate {
     'lpg_calibration',
     'lpg_filters',
   };
+
+  /// Returns template plan items missing from [existing] (for 1-tap migration
+  /// of Phase 1 workspaces).
+  static List<MaintenancePlanItem> missingTemplatePlanItems(
+    List<MaintenancePlanItem> existing, {
+    required DateTime now,
+  }) {
+    final Set<String> existingKeys = <String>{
+      for (final MaintenancePlanItem item in existing) ...<String>[
+        item.id,
+        if (item.templateKey != null) item.templateKey!,
+      ],
+    };
+    return List<MaintenancePlanItem>.unmodifiable(
+      defaultPlanItems(now: now).where(
+        (MaintenancePlanItem item) =>
+            !existingKeys.contains(item.id) &&
+            (item.templateKey == null ||
+                !existingKeys.contains(item.templateKey)),
+      ),
+    );
+  }
 
   /// Returns a non-PII default Kia Rio UB 2012 GLP [Vehicle] (`plate`, `vin`,
   /// and `engineSerial` are strictly empty `''`).
@@ -361,6 +387,36 @@ abstract final class KiaRio2012GlpTemplate {
         createdAt: utcNow,
         updatedAt: utcNow,
       ),
+      MaintenancePlanItem(
+        id: 'stag_r02_diaphragms',
+        templateKey: 'stag_r02_diaphragms',
+        name: 'Kit de membranas reductor STAG AC R02',
+        category: MaintenanceCategory.lpg,
+        actionType: MaintenanceActionType.service,
+        intervalKm: 60000,
+        intervalMonths: 48,
+        specNote:
+            'Mantenimiento mayor del vaporizador/reductor AC STAG R02 / R02 EL: cambio de membranas, juntas y recalibración de presión GLP.',
+        criticality: Criticality.medium,
+        sortOrder: 19,
+        createdAt: utcNow,
+        updatedAt: utcNow,
+      ),
+      MaintenancePlanItem(
+        id: 'glp_tank_retest',
+        templateKey: 'glp_tank_retest',
+        name: 'Vigencia / reprueba de cilindro GLP',
+        category: MaintenanceCategory.lpg,
+        actionType: MaintenanceActionType.legal,
+        intervalKm: null,
+        intervalMonths: 60,
+        specNote:
+            'Control periódico de cilindro toroidal GLP (fecha de fabricación en bóveda privada). Verificar normativa MTC/OSINERGMIN vigente y estado de multiválvula.',
+        criticality: Criticality.high,
+        sortOrder: 20,
+        createdAt: utcNow,
+        updatedAt: utcNow,
+      ),
     ]);
   }
 
@@ -557,12 +613,131 @@ abstract final class KiaRio2012GlpTemplate {
           ),
         ]);
 
+    final List<FuelLog> fuelLogs = List<FuelLog>.unmodifiable(<FuelLog>[
+      FuelLog.create(
+        id: 'preview_fuel_1',
+        date: daysAgo(28),
+        odometerKm: 114950,
+        fuelKind: FuelKind.glp,
+        volumeGallons: 7.45,
+        inputUnit: FuelVolumeUnit.gallons,
+        totalCost: 52.15,
+        fullTank: true,
+        station: 'Primax Av. Aviación',
+        notes: 'Tanque lleno automático',
+        createdAt: daysAgo(28),
+        updatedAt: daysAgo(28),
+      ),
+      FuelLog.create(
+        id: 'preview_fuel_2',
+        date: daysAgo(18),
+        odometerKm: 115210,
+        fuelKind: FuelKind.gasoline,
+        octane: 'Regular',
+        volumeGallons: 2.50,
+        inputUnit: FuelVolumeUnit.gallons,
+        totalCost: 39.50,
+        fullTank: false,
+        station: 'Repsol Surquillo',
+        notes: 'Gasolina de arranque en frío',
+        createdAt: daysAgo(18),
+        updatedAt: daysAgo(18),
+      ),
+      FuelLog.create(
+        id: 'preview_fuel_3',
+        date: daysAgo(14),
+        odometerKm: 115480,
+        fuelKind: FuelKind.glp,
+        volumeGallons: 5.20,
+        inputUnit: FuelVolumeUnit.gallons,
+        totalCost: 36.40,
+        fullTank: false,
+        station: 'Pecsa Angamos',
+        notes: 'Recarga parcial en ruta',
+        createdAt: daysAgo(14),
+        updatedAt: daysAgo(14),
+      ),
+      FuelLog.create(
+        id: 'preview_fuel_4',
+        date: daysAgo(2),
+        odometerKm: 115920,
+        fuelKind: FuelKind.glp,
+        volumeGallons: 7.80,
+        inputUnit: FuelVolumeUnit.gallons,
+        totalCost: 55.38,
+        fullTank: true,
+        station: 'Primax Av. Aviación',
+        notes: 'Cierre de ciclo GLP tanque lleno',
+        createdAt: daysAgo(2),
+        updatedAt: daysAgo(2),
+      ),
+    ]);
+
+    final List<CheckItem> checkItems = List<CheckItem>.unmodifiable(<CheckItem>[
+      CheckItem(
+        id: 'preview_chk_1',
+        title: 'Leve tirón al conmutar de gasolina a GLP en frío',
+        category: MaintenanceCategory.lpg,
+        priority: Criticality.medium,
+        status: CheckItemStatus.open,
+        reportedDate: daysAgo(7),
+        reportedOdometerKm: 115700,
+        notes: 'Revisar presión del reductor STAG R02 y calibración de bujías.',
+        createdAt: daysAgo(7),
+        updatedAt: daysAgo(7),
+      ),
+      CheckItem(
+        id: 'preview_chk_2',
+        title: 'Ruido leve en baches por suspensión delantera izquierda',
+        category: MaintenanceCategory.tiresSuspension,
+        priority: Criticality.low,
+        status: CheckItemStatus.open,
+        reportedDate: daysAgo(15),
+        reportedOdometerKm: 115350,
+        notes: 'Verificar bieleta y tope de amortiguador en próxima rotación.',
+        createdAt: daysAgo(15),
+        updatedAt: daysAgo(15),
+      ),
+    ]);
+
+    final List<Workshop> workshops = List<Workshop>.unmodifiable(<Workshop>[
+      Workshop(
+        id: 'preview_shop_1',
+        name: 'Taller GLP Demo Lima',
+        district: 'Surquillo',
+        address: 'Av. Demo 123',
+        phone: '',
+        whatsapp: '',
+        specialties: const <String>['GLP', 'Motor'],
+        isFavorite: true,
+        notes: 'Especialista referencial en calibración STAG y filtros.',
+        createdAt: daysAgo(90),
+        updatedAt: daysAgo(90),
+      ),
+      Workshop(
+        id: 'preview_shop_2',
+        name: 'Centro Automotriz Demo San Borja',
+        district: 'San Borja',
+        address: 'Av. Ejemplo 456',
+        phone: '',
+        whatsapp: '',
+        specialties: const <String>['Caja AT', 'Frenos', 'Alineamiento'],
+        isFavorite: false,
+        notes: 'Cambio de ATF SP-III y revisión de frenos.',
+        createdAt: daysAgo(90),
+        updatedAt: daysAgo(90),
+      ),
+    ]);
+
     return GarageSnapshot(
       preferences: preferences,
       vehicle: vehicle,
       planItems: planItems,
       records: records,
       odometerLogs: odometerLogs,
+      fuelLogs: fuelLogs,
+      checkItems: checkItems,
+      workshops: workshops,
     );
   }
 }

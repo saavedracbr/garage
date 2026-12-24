@@ -1,19 +1,20 @@
 rules_version = '2';
 
-// Assumed Data Model:
-// - /users/{userId} (UserPreferences): uid (string 1..128, immutable, == userId), currency ('PEN'|'USD'), distanceUnit ('km'|'mi'), kmThreshold (int 100..20000), daysThreshold (int 1..365), odometerReminderDays (int 0..90), defaultKmPerDay (number 1..500), themeMode ('system'|'light'|'dark'), notificationsEnabled (bool), onboardingCompleted (bool), createdAt (timestamp, immutable), updatedAt (timestamp).
-// - /users/{userId}/vehicles/{vehicleId} (Vehicle, ID: ^[a-zA-Z0-9_-]{1,64}$ non-reserved): make (1..60), model (1..80), trim (0..80), yearFabrication (int 1950..2100), yearModel (int 1950..2100), color (0..50), fuelType (1..60), engineCode (0..60), transmission (0..60), plate (0..20), vin (0..30), engineSerial (0..40), currentOdometerKm (int 0..2000000), lastOdometerDate (timestamp), avgKmPerDay (number 1..500), baselineCompleted (bool), createdAt (timestamp, immutable), updatedAt (timestamp).
-// - /users/{userId}/vehicles/{vehicleId}/maintenancePlan/{itemId} (MaintenancePlanItem): templateKey (string|null 1..64), name (1..120), category (10 enum values), actionType ('replace'|'inspect'|'service'|'legal'), intervalKm (int|null 500..500000), intervalMonths (int|null 1..240; at least one interval non-null), specNote (0..600), criticality ('high'|'medium'|'low'), lastDoneKm (int|null 0..2000000), lastDoneDate (timestamp|null), active (bool), sortOrder (int 0..1000), createdAt (timestamp, immutable), updatedAt (timestamp).
-// - /users/{userId}/vehicles/{vehicleId}/maintenanceRecords/{recordId} (MaintenanceRecord): date (timestamp), odometerKm (int 0..2000000), type ('preventive'|'corrective'|'inspection'|'legal'), category (10 enum values), title (1..140), workshop (0..120), laborCost (number 0..1000000), partsCost (number 0..1000000, consistent with parts[0..2] subtotals within 0.01), totalCost (number 0..2000000, == laborCost + partsCost within 0.01), parts (list <= 50; indices 0..2 validated in rules to stay safely below CEL's 1,000-expression limit, full 50-item validation in DomainValidators), linkedPlanItemIds (list <= 30 unique valid doc IDs, all elements validated in O(1) expressions), notes (0..2000), createdAt (timestamp, immutable), updatedAt (timestamp).
-// - /users/{userId}/vehicles/{vehicleId}/odometerLogs/{logId} (OdometerLog, append-only): date (timestamp), odometerKm (int 0..2000000), source ('manual'|'maintenance'|'onboarding'|'import'), createdAt (timestamp, immutable).
+// Assumed Data Model (Phase 2 — 100% Retrocompatible with Phase 1 live documents):
+// - /users/{userId} (UserPreferences): 12 required keys; uid == userId (immutable), createdAt immutable.
+// - /users/{userId}/vehicles/{vehicleId} (Vehicle): 18 required Phase 1 keys + 11 optional Phase 2 GLP/vault keys (vaultAttachments <= 10, indices 0..1 validated in rules).
+// - /users/{userId}/vehicles/{vehicleId}/maintenancePlan/{itemId} (MaintenancePlanItem): 9 required + 5 optional keys.
+// - /users/{userId}/vehicles/{vehicleId}/maintenanceRecords/{recordId} (MaintenanceRecord): 14 required Phase 1 keys + optional attachments (<= 5, indices 0..1 validated in rules). parts[0..2] validated inline.
+// - /users/{userId}/vehicles/{vehicleId}/odometerLogs/{logId} (OdometerLog): date, odometerKm, source ('manual'|'maintenance'|'fuel'|'onboarding'|'import'), createdAt (immutable). Owner update permitted to fix typos.
+// - /users/{userId}/vehicles/{vehicleId}/fuelLogs/{fuelLogId} (FuelLog): 13 required keys; GLP/Gasolina fill-ups.
+// - /users/{userId}/vehicles/{vehicleId}/partCatalog/{partId} (SparePartItem): 17 required keys; custom parts and overrides.
+// - /users/{userId}/vehicles/{vehicleId}/checkItems/{checkId} (CheckItem): 11 required keys; pending symptom checklist ("Por revisar").
+// - /users/{userId}/vehicles/{vehicleId}/workshops/{workshopId} (Workshop): 10 required keys; Lima workshops & stores directory.
 //
 // Access Matrix (Single-Owner Per-UID Private Workspace; No Admin Role):
-// - /users/{userId}: get: owner; list: denied (false); create: owner (isValidUid(userId) + valid UserPreferences); update: owner (immutable uid + isCreatedAtUnchanged() + valid UserPreferences); delete: owner.
-// - /users/{userId}/vehicles/{vehicleId}: get/list: owner; create: owner (isValidUid(userId) + isValidDocId(vehicleId) + valid Vehicle); update: owner (isCreatedAtUnchanged() + valid Vehicle); delete: owner.
-// - /users/{userId}/vehicles/{vehicleId}/maintenancePlan/{itemId}: get/list: owner; create: owner (isValidUid(userId) + isValidDocId(vehicleId) + isValidDocId(itemId) + valid MaintenancePlanItem); update: owner (isCreatedAtUnchanged() + valid MaintenancePlanItem); delete: owner.
-// - /users/{userId}/vehicles/{vehicleId}/maintenanceRecords/{recordId}: get/list: owner; create: owner (isValidUid(userId) + isValidDocId(vehicleId) + isValidDocId(recordId) + valid MaintenanceRecord); update: owner (isCreatedAtUnchanged() + valid MaintenanceRecord); delete: owner.
-// - /users/{userId}/vehicles/{vehicleId}/odometerLogs/{logId}: get/list: owner; create: owner (isValidUid(userId) + isValidDocId(vehicleId) + isValidDocId(logId) + valid OdometerLog); update: denied (false, append-only); delete: owner.
-// - /{document=**}: read/write: denied (false).
+// - /users/{userId}: get: owner; list: false; create/update/delete: owner.
+// - All vehicle & subcollection paths: get/list/create/update/delete: owner with schema validation & createdAt immutability.
+// - /{document=**}: read/write: false.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -90,6 +91,49 @@ service cloud.firestore {
         ];
     }
 
+    function isValidAttachmentPath(path, userId, vehicleId) {
+      let segs = path.split('/');
+      return segs.size() == 6 &&
+        segs[0] == 'users' &&
+        segs[1] == userId &&
+        segs[2] == 'vehicles' &&
+        segs[3] == vehicleId &&
+        segs[4] == 'attachments' &&
+        segs[5].matches('^[a-zA-Z0-9._-]{1,120}$') &&
+        !segs[5].matches('^([.][.]?)$');
+    }
+
+    function isValidAttachment(att, userId, vehicleId) {
+      return att is map &&
+        att.keys().size() == 7 &&
+        att.keys().hasAll([
+          'id',
+          'name',
+          'storagePath',
+          'mimeType',
+          'sizeBytes',
+          'label',
+          'uploadedAt'
+        ]) &&
+        att.id is string &&
+        att.id.matches('^[a-zA-Z0-9_-]{1,64}$') &&
+        att.name is string &&
+        att.name.trim().size() >= 1 &&
+        att.name.size() <= 120 &&
+        att.storagePath is string &&
+        att.storagePath.size() >= 1 &&
+        att.storagePath.size() <= 300 &&
+        isValidAttachmentPath(att.storagePath, userId, vehicleId) &&
+        att.mimeType is string &&
+        att.mimeType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'] &&
+        att.sizeBytes is int &&
+        att.sizeBytes >= 1 &&
+        att.sizeBytes <= 10485760 &&
+        att.label is string &&
+        att.label.size() <= 80 &&
+        att.uploadedAt is timestamp;
+    }
+
     function isValidUserPreferences(data, userId) {
       return data.keys().size() == 12 &&
         data.keys().hasAll([
@@ -127,9 +171,27 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function isValidVehicle(data) {
-      return data.keys().size() == 18 &&
-        data.keys().hasAll([
+    function isValidVehicleOptionalFields(data, userId, vehicleId) {
+      return (!('glpSystemBrand' in data) || isOptionalString(data.glpSystemBrand, 80)) &&
+        (!('glpTankBrand' in data) || isOptionalString(data.glpTankBrand, 80)) &&
+        (!('glpTankSerial' in data) || isOptionalString(data.glpTankSerial, 60)) &&
+        (!('glpTankCapacityLiters' in data) || isNumberInRange(data.glpTankCapacityLiters, 10, 200)) &&
+        (!('glpTankManufactureDate' in data) || data.glpTankManufactureDate == null || data.glpTankManufactureDate is timestamp) &&
+        (!('soatProvider' in data) || isOptionalString(data.soatProvider, 80)) &&
+        (!('soatPolicyNumber' in data) || isOptionalString(data.soatPolicyNumber, 60)) &&
+        (!('insuranceProvider' in data) || isOptionalString(data.insuranceProvider, 80)) &&
+        (!('insurancePolicyNumber' in data) || isOptionalString(data.insurancePolicyNumber, 60)) &&
+        (!('roadsidePhone' in data) || isOptionalString(data.roadsidePhone, 40)) &&
+        (!('vaultAttachments' in data) || (
+          data.vaultAttachments is list &&
+          data.vaultAttachments.size() <= 10 &&
+          (data.vaultAttachments.size() <= 0 || isValidAttachment(data.vaultAttachments[0], userId, vehicleId)) &&
+          (data.vaultAttachments.size() <= 1 || isValidAttachment(data.vaultAttachments[1], userId, vehicleId))
+        ));
+    }
+
+    function isValidVehicle(data, userId, vehicleId) {
+      return data.keys().hasAll([
           'make',
           'model',
           'trim',
@@ -149,6 +211,37 @@ service cloud.firestore {
           'createdAt',
           'updatedAt'
         ]) &&
+        data.keys().hasOnly([
+          'make',
+          'model',
+          'trim',
+          'yearFabrication',
+          'yearModel',
+          'color',
+          'fuelType',
+          'engineCode',
+          'transmission',
+          'plate',
+          'vin',
+          'engineSerial',
+          'currentOdometerKm',
+          'lastOdometerDate',
+          'avgKmPerDay',
+          'baselineCompleted',
+          'glpSystemBrand',
+          'glpTankBrand',
+          'glpTankSerial',
+          'glpTankCapacityLiters',
+          'glpTankManufactureDate',
+          'soatProvider',
+          'soatPolicyNumber',
+          'insuranceProvider',
+          'insurancePolicyNumber',
+          'roadsidePhone',
+          'vaultAttachments',
+          'createdAt',
+          'updatedAt'
+        ]) &&
         isNonBlankString(data.make, 60) &&
         isNonBlankString(data.model, 80) &&
         isOptionalString(data.trim, 80) &&
@@ -165,6 +258,7 @@ service cloud.firestore {
         data.lastOdometerDate is timestamp &&
         isNumberInRange(data.avgKmPerDay, 1, 500) &&
         data.baselineCompleted is bool &&
+        isValidVehicleOptionalFields(data, userId, vehicleId) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -268,9 +362,8 @@ service cloud.firestore {
         (ids.size() == 0 || isValidNonEmptyDocIdList(ids, ids.join(',')));
     }
 
-    function isValidMaintenanceRecord(data) {
-      return data.keys().size() == 14 &&
-        data.keys().hasAll([
+    function isValidMaintenanceRecord(data, userId, vehicleId) {
+      return data.keys().hasAll([
           'date',
           'odometerKm',
           'type',
@@ -283,6 +376,23 @@ service cloud.firestore {
           'parts',
           'linkedPlanItemIds',
           'notes',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'date',
+          'odometerKm',
+          'type',
+          'category',
+          'title',
+          'workshop',
+          'laborCost',
+          'partsCost',
+          'totalCost',
+          'parts',
+          'linkedPlanItemIds',
+          'notes',
+          'attachments',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -305,6 +415,12 @@ service cloud.firestore {
         isWithinCent(data.totalCost, data.laborCost + data.partsCost) &&
         isValidLinkedPlanItemIds(data.linkedPlanItemIds) &&
         isOptionalString(data.notes, 2000) &&
+        (!('attachments' in data) || (
+          data.attachments is list &&
+          data.attachments.size() <= 5 &&
+          (data.attachments.size() <= 0 || isValidAttachment(data.attachments[0], userId, vehicleId)) &&
+          (data.attachments.size() <= 1 || isValidAttachment(data.attachments[1], userId, vehicleId))
+        )) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -320,8 +436,153 @@ service cloud.firestore {
         data.date is timestamp &&
         isIntInRange(data.odometerKm, 0, 2000000) &&
         data.source is string &&
-        data.source in ['manual', 'maintenance', 'onboarding', 'import'] &&
+        data.source in ['manual', 'maintenance', 'fuel', 'onboarding', 'import'] &&
         data.createdAt is timestamp;
+    }
+
+    function isValidFuelLog(data) {
+      return data.keys().size() == 13 &&
+        data.keys().hasAll([
+          'date',
+          'odometerKm',
+          'fuelKind',
+          'octane',
+          'volumeGallons',
+          'inputUnit',
+          'totalCost',
+          'pricePerGallon',
+          'fullTank',
+          'station',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.date is timestamp &&
+        isIntInRange(data.odometerKm, 0, 2000000) &&
+        data.fuelKind is string &&
+        data.fuelKind in ['glp', 'gasoline'] &&
+        isOptionalString(data.octane, 20) &&
+        isNumberInRange(data.volumeGallons, 0.05, 200) &&
+        data.inputUnit is string &&
+        data.inputUnit in ['gal', 'l'] &&
+        isNumberInRange(data.totalCost, 0, 5000) &&
+        isNumberInRange(data.pricePerGallon, 0, 200) &&
+        data.totalCost >= data.volumeGallons * data.pricePerGallon - (0.01 * data.volumeGallons + 0.05) &&
+        data.totalCost <= data.volumeGallons * data.pricePerGallon + (0.01 * data.volumeGallons + 0.05) &&
+        data.fullTank is bool &&
+        isOptionalString(data.station, 120) &&
+        isOptionalString(data.notes, 1000) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSparePartItem(data) {
+      return data.keys().size() == 17 &&
+        data.keys().hasAll([
+          'catalogKey',
+          'name',
+          'category',
+          'oemCode',
+          'aftermarketEquivalents',
+          'specDetail',
+          'defaultQuantity',
+          'unitLabel',
+          'referencePricePen',
+          'lastPaidPricePen',
+          'preferredBrand',
+          'buyingTip',
+          'linkedPlanTemplateKey',
+          'includeIn120kList',
+          'isCustom',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        (data.catalogKey == null || isNonBlankString(data.catalogKey, 64)) &&
+        isNonBlankString(data.name, 120) &&
+        isValidCategory(data.category) &&
+        isOptionalString(data.oemCode, 80) &&
+        isOptionalString(data.aftermarketEquivalents, 400) &&
+        isOptionalString(data.specDetail, 400) &&
+        isNumberInRange(data.defaultQuantity, 0.01, 1000) &&
+        isNonBlankString(data.unitLabel, 24) &&
+        isNumberInRange(data.referencePricePen, 0, 100000) &&
+        (data.lastPaidPricePen == null || isNumberInRange(data.lastPaidPricePen, 0, 100000)) &&
+        isOptionalString(data.preferredBrand, 80) &&
+        isOptionalString(data.buyingTip, 500) &&
+        (data.linkedPlanTemplateKey == null || isNonBlankString(data.linkedPlanTemplateKey, 64)) &&
+        data.includeIn120kList is bool &&
+        data.isCustom is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCheckItem(data) {
+      return data.keys().size() == 11 &&
+        data.keys().hasAll([
+          'title',
+          'category',
+          'priority',
+          'status',
+          'reportedDate',
+          'reportedOdometerKm',
+          'notes',
+          'resolvedRecordId',
+          'resolvedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isNonBlankString(data.title, 140) &&
+        isValidCategory(data.category) &&
+        data.priority is string &&
+        data.priority in ['high', 'medium', 'low'] &&
+        data.status is string &&
+        data.status in ['open', 'resolved'] &&
+        data.reportedDate is timestamp &&
+        isIntInRange(data.reportedOdometerKm, 0, 2000000) &&
+        isOptionalString(data.notes, 1000) &&
+        (data.resolvedRecordId == null || isValidDocId(data.resolvedRecordId)) &&
+        (data.resolvedAt == null || data.resolvedAt is timestamp) &&
+        ((data.status == 'open' && data.resolvedRecordId == null && data.resolvedAt == null) ||
+          (data.status == 'resolved' && data.resolvedAt is timestamp)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkshop(data) {
+      return data.keys().size() == 10 &&
+        data.keys().hasAll([
+          'name',
+          'district',
+          'address',
+          'phone',
+          'whatsapp',
+          'specialties',
+          'isFavorite',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isNonBlankString(data.name, 120) &&
+        isOptionalString(data.district, 80) &&
+        isOptionalString(data.address, 200) &&
+        isOptionalString(data.phone, 40) &&
+        isOptionalString(data.whatsapp, 40) &&
+        data.specialties is list &&
+        data.specialties.size() <= 10 &&
+        (data.specialties.size() <= 0 || isNonBlankString(data.specialties[0], 40)) &&
+        (data.specialties.size() <= 1 || isNonBlankString(data.specialties[1], 40)) &&
+        (data.specialties.size() <= 2 || isNonBlankString(data.specialties[2], 40)) &&
+        (data.specialties.size() <= 3 || isNonBlankString(data.specialties[3], 40)) &&
+        (data.specialties.size() <= 4 || isNonBlankString(data.specialties[4], 40)) &&
+        (data.specialties.size() <= 5 || isNonBlankString(data.specialties[5], 40)) &&
+        (data.specialties.size() <= 6 || isNonBlankString(data.specialties[6], 40)) &&
+        (data.specialties.size() <= 7 || isNonBlankString(data.specialties[7], 40)) &&
+        (data.specialties.size() <= 8 || isNonBlankString(data.specialties[8], 40)) &&
+        (data.specialties.size() <= 9 || isNonBlankString(data.specialties[9], 40)) &&
+        data.isFavorite is bool &&
+        isOptionalString(data.notes, 1000) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     match /users/{userId} {
@@ -341,10 +602,10 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
           isValidUid(userId) &&
           isValidDocId(vehicleId) &&
-          isValidVehicle(request.resource.data);
+          isValidVehicle(request.resource.data, userId, vehicleId);
         allow update: if isOwner(userId) &&
           isCreatedAtUnchanged() &&
-          isValidVehicle(request.resource.data);
+          isValidVehicle(request.resource.data, userId, vehicleId);
         allow delete: if isOwner(userId);
 
         match /maintenancePlan/{itemId} {
@@ -366,10 +627,10 @@ service cloud.firestore {
             isValidUid(userId) &&
             isValidDocId(vehicleId) &&
             isValidDocId(recordId) &&
-            isValidMaintenanceRecord(request.resource.data);
+            isValidMaintenanceRecord(request.resource.data, userId, vehicleId);
           allow update: if isOwner(userId) &&
             isCreatedAtUnchanged() &&
-            isValidMaintenanceRecord(request.resource.data);
+            isValidMaintenanceRecord(request.resource.data, userId, vehicleId);
           allow delete: if isOwner(userId);
         }
 
@@ -380,7 +641,62 @@ service cloud.firestore {
             isValidDocId(vehicleId) &&
             isValidDocId(logId) &&
             isValidOdometerLog(request.resource.data);
-          allow update: if false;
+          allow update: if isOwner(userId) &&
+            areImmutableFieldsUnchanged(['source']) &&
+            isCreatedAtUnchanged() &&
+            isValidOdometerLog(request.resource.data);
+          allow delete: if isOwner(userId);
+        }
+
+        match /fuelLogs/{fuelLogId} {
+          allow get, list: if isOwner(userId);
+          allow create: if isOwner(userId) &&
+            isValidUid(userId) &&
+            isValidDocId(vehicleId) &&
+            isValidDocId(fuelLogId) &&
+            isValidFuelLog(request.resource.data);
+          allow update: if isOwner(userId) &&
+            isCreatedAtUnchanged() &&
+            isValidFuelLog(request.resource.data);
+          allow delete: if isOwner(userId);
+        }
+
+        match /partCatalog/{partId} {
+          allow get, list: if isOwner(userId);
+          allow create: if isOwner(userId) &&
+            isValidUid(userId) &&
+            isValidDocId(vehicleId) &&
+            isValidDocId(partId) &&
+            isValidSparePartItem(request.resource.data);
+          allow update: if isOwner(userId) &&
+            isCreatedAtUnchanged() &&
+            isValidSparePartItem(request.resource.data);
+          allow delete: if isOwner(userId);
+        }
+
+        match /checkItems/{checkId} {
+          allow get, list: if isOwner(userId);
+          allow create: if isOwner(userId) &&
+            isValidUid(userId) &&
+            isValidDocId(vehicleId) &&
+            isValidDocId(checkId) &&
+            isValidCheckItem(request.resource.data);
+          allow update: if isOwner(userId) &&
+            isCreatedAtUnchanged() &&
+            isValidCheckItem(request.resource.data);
+          allow delete: if isOwner(userId);
+        }
+
+        match /workshops/{workshopId} {
+          allow get, list: if isOwner(userId);
+          allow create: if isOwner(userId) &&
+            isValidUid(userId) &&
+            isValidDocId(vehicleId) &&
+            isValidDocId(workshopId) &&
+            isValidWorkshop(request.resource.data);
+          allow update: if isOwner(userId) &&
+            isCreatedAtUnchanged() &&
+            isValidWorkshop(request.resource.data);
           allow delete: if isOwner(userId);
         }
       }

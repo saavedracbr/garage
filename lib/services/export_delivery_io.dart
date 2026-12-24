@@ -39,6 +39,19 @@ class IoFileExportPlatform implements FileExportPlatform {
   }
 
   @override
+  Future<void> shareOrDownloadBytes({
+    required String filename,
+    required Uint8List bytes,
+    required String mimeType,
+  }) async {
+    await _shareBytes(
+      bytes: bytes,
+      filename: filename,
+      mimeType: mimeType,
+    );
+  }
+
+  @override
   Future<String?> pickJsonFileContent() async {
     // Returning null signals the UI to present the built-in JSON paste dialog
     // so Android users can restore backups cleanly without extra native pickers.

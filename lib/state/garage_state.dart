@@ -20,6 +20,12 @@ class GarageState {
     required this.milestoneRadar,
     required this.citvSchedule,
     required this.analytics,
+    required this.fuelAnalytics,
+    required this.tcoAnalytics,
+    required this.vehicleHealth,
+    required this.mergedPartsCatalog,
+    required this.missingTemplatePlanItems,
+    required this.openCheckItems,
     required this.selectedCostYear,
     required this.availableRecordYears,
     required this.notificationsSupported,
@@ -37,6 +43,9 @@ class GarageState {
     final DateTime utcNow = now.toUtc();
     final String uid = currentUser?.uid ?? AppConstants.previewUserUid;
     final GarageSnapshot empty = GarageSnapshot.empty(uid: uid, now: utcNow);
+    final List<SparePartItem> defaultParts = WorkspaceOrdering.sortParts(
+      KiaRio2012PartsCatalog.defaults(now: utcNow),
+    );
     return GarageState(
       isLoading: true,
       isSyncing: false,
@@ -57,6 +66,22 @@ class GarageState {
         records: const <MaintenanceRecord>[],
         odometerLogs: const <OdometerLog>[],
       ),
+      fuelAnalytics: computeFuelAnalytics(
+        fuelLogs: const <FuelLog>[],
+        odometerLogs: const <OdometerLog>[],
+      ),
+      tcoAnalytics: computeTcoAnalytics(
+        records: const <MaintenanceRecord>[],
+        fuelLogs: const <FuelLog>[],
+        odometerLogs: const <OdometerLog>[],
+      ),
+      vehicleHealth: computeVehicleHealth(
+        evaluatedPlan: const <EvaluatedPlanItem>[],
+        checkItems: const <CheckItem>[],
+      ),
+      mergedPartsCatalog: defaultParts,
+      missingTemplatePlanItems: const <MaintenancePlanItem>[],
+      openCheckItems: const <CheckItem>[],
       selectedCostYear: null,
       availableRecordYears: const <int>[],
       notificationsSupported: notificationsSupported,
@@ -86,6 +111,7 @@ class GarageState {
     final List<EvaluatedPlanItem> evaluatedPlan;
     final MilestoneRadar? milestoneRadar;
     final CitvScheduleInfo? citvSchedule;
+    final List<MaintenancePlanItem> missingTemplate;
 
     if (vehicle != null) {
       evaluatedPlan = List<EvaluatedPlanItem>.unmodifiable(
@@ -106,18 +132,23 @@ class GarageState {
         kmThreshold: snapshot.preferences.kmThreshold,
       );
       citvSchedule = citvScheduleForPlate(vehicle.plate, now);
+      missingTemplate = KiaRio2012GlpTemplate.missingTemplatePlanItems(
+        snapshot.planItems,
+        now: now,
+      );
     } else {
       evaluatedPlan = const <EvaluatedPlanItem>[];
       milestoneRadar = null;
       citvSchedule = null;
+      missingTemplate = const <MaintenancePlanItem>[];
     }
 
-    final List<int> years =
-        snapshot.records
-            .map((MaintenanceRecord record) => record.date.year)
-            .toSet()
-            .toList()
-          ..sort((int a, int b) => b.compareTo(a));
+    final Set<int> yearSet = <int>{
+      for (final MaintenanceRecord record in snapshot.records) record.date.year,
+      for (final FuelLog log in snapshot.fuelLogs) log.date.year,
+    };
+    final List<int> years = yearSet.toList()
+      ..sort((int a, int b) => b.compareTo(a));
     final List<int> immutableYears = List<int>.unmodifiable(years);
 
     final int? effectiveYear =
@@ -129,6 +160,36 @@ class GarageState {
       records: snapshot.records,
       odometerLogs: snapshot.odometerLogs,
       yearFilter: effectiveYear,
+    );
+
+    final double tankCapacity =
+        vehicle?.glpTankCapacityLiters ?? AppConstants.defaultGlpTankCapacityLiters;
+    final FuelAnalyticsSummary fuelAnalytics = computeFuelAnalytics(
+      fuelLogs: snapshot.fuelLogs,
+      odometerLogs: snapshot.odometerLogs,
+      tankCapacityLiters: tankCapacity,
+      yearFilter: effectiveYear,
+    );
+
+    final TcoAnalyticsSummary tcoAnalytics = computeTcoAnalytics(
+      records: snapshot.records,
+      fuelLogs: snapshot.fuelLogs,
+      odometerLogs: snapshot.odometerLogs,
+      yearFilter: effectiveYear,
+    );
+
+    final VehicleHealthSummary health = computeVehicleHealth(
+      evaluatedPlan: evaluatedPlan,
+      checkItems: snapshot.checkItems,
+    );
+
+    final List<SparePartItem> mergedParts = mergePartsCatalog(
+      defaults: KiaRio2012PartsCatalog.defaults(now: now),
+      overridesAndCustom: snapshot.customParts,
+    );
+
+    final List<CheckItem> openChecks = List<CheckItem>.unmodifiable(
+      snapshot.checkItems.where((CheckItem item) => item.isOpen),
     );
 
     return GarageState(
@@ -143,6 +204,12 @@ class GarageState {
       milestoneRadar: milestoneRadar,
       citvSchedule: citvSchedule,
       analytics: analytics,
+      fuelAnalytics: fuelAnalytics,
+      tcoAnalytics: tcoAnalytics,
+      vehicleHealth: health,
+      mergedPartsCatalog: mergedParts,
+      missingTemplatePlanItems: missingTemplate,
+      openCheckItems: openChecks,
       selectedCostYear: effectiveYear,
       availableRecordYears: immutableYears,
       notificationsSupported: notificationsSupported,
@@ -150,6 +217,31 @@ class GarageState {
       statusMessage: statusMessage,
       lastFirestoreError: lastFirestoreError,
     );
+  }
+
+  /// Merges built-in Kia Rio catalog items with user overrides (matched by
+  /// `catalogKey`) and custom user entries, sorted deterministically.
+  static List<SparePartItem> mergePartsCatalog({
+    required List<SparePartItem> defaults,
+    required List<SparePartItem> overridesAndCustom,
+  }) {
+    final Map<String, SparePartItem> overrideByKey = <String, SparePartItem>{};
+    final List<SparePartItem> customOnly = <SparePartItem>[];
+    for (final SparePartItem item in overridesAndCustom) {
+      final String? key = item.catalogKey;
+      if (key != null && key.isNotEmpty && !item.isCustom) {
+        overrideByKey[key] = item;
+      } else {
+        customOnly.add(item);
+      }
+    }
+    final List<SparePartItem> merged = <SparePartItem>[
+      for (final SparePartItem base in defaults)
+        overrideByKey.remove(base.catalogKey) ?? base,
+      ...overrideByKey.values,
+      ...customOnly,
+    ];
+    return WorkspaceOrdering.sortParts(merged);
   }
 
   final bool isLoading;
@@ -163,6 +255,12 @@ class GarageState {
   final MilestoneRadar? milestoneRadar;
   final CitvScheduleInfo? citvSchedule;
   final CostAnalyticsSummary analytics;
+  final FuelAnalyticsSummary fuelAnalytics;
+  final TcoAnalyticsSummary tcoAnalytics;
+  final VehicleHealthSummary vehicleHealth;
+  final List<SparePartItem> mergedPartsCatalog;
+  final List<MaintenancePlanItem> missingTemplatePlanItems;
+  final List<CheckItem> openCheckItems;
   final int? selectedCostYear;
   final List<int> availableRecordYears;
   final bool notificationsSupported;
@@ -185,6 +283,14 @@ class GarageState {
   List<MaintenanceRecord> get records => snapshot.records;
 
   List<OdometerLog> get odometerLogs => snapshot.odometerLogs;
+
+  List<FuelLog> get fuelLogs => snapshot.fuelLogs;
+
+  List<SparePartItem> get customParts => snapshot.customParts;
+
+  List<CheckItem> get checkItems => snapshot.checkItems;
+
+  List<Workshop> get workshops => snapshot.workshops;
 
   bool get needsOnboarding =>
       currentUser != null &&
@@ -281,6 +387,12 @@ class GarageState {
     CitvScheduleInfo? citvSchedule,
     bool clearCitvSchedule = false,
     CostAnalyticsSummary? analytics,
+    FuelAnalyticsSummary? fuelAnalytics,
+    TcoAnalyticsSummary? tcoAnalytics,
+    VehicleHealthSummary? vehicleHealth,
+    List<SparePartItem>? mergedPartsCatalog,
+    List<MaintenancePlanItem>? missingTemplatePlanItems,
+    List<CheckItem>? openCheckItems,
     int? selectedCostYear,
     bool clearSelectedCostYear = false,
     List<int>? availableRecordYears,
@@ -308,6 +420,13 @@ class GarageState {
           ? null
           : (citvSchedule ?? this.citvSchedule),
       analytics: analytics ?? this.analytics,
+      fuelAnalytics: fuelAnalytics ?? this.fuelAnalytics,
+      tcoAnalytics: tcoAnalytics ?? this.tcoAnalytics,
+      vehicleHealth: vehicleHealth ?? this.vehicleHealth,
+      mergedPartsCatalog: mergedPartsCatalog ?? this.mergedPartsCatalog,
+      missingTemplatePlanItems:
+          missingTemplatePlanItems ?? this.missingTemplatePlanItems,
+      openCheckItems: openCheckItems ?? this.openCheckItems,
       selectedCostYear: clearSelectedCostYear
           ? null
           : (selectedCostYear ?? this.selectedCostYear),

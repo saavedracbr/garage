@@ -153,6 +153,136 @@ class _RecordingCloudRepo implements GarageRepository {
     callCount++;
     return inner.restoreBackup(uid: uid, bundle: bundle);
   }
+
+  @override
+  Future<void> updateOdometerLog({
+    required String uid,
+    required Vehicle updatedVehicle,
+    required OdometerLog updatedLog,
+  }) {
+    callCount++;
+    return inner.updateOdometerLog(
+      uid: uid,
+      updatedVehicle: updatedVehicle,
+      updatedLog: updatedLog,
+    );
+  }
+
+  @override
+  Future<void> deleteOdometerLog({
+    required String uid,
+    required Vehicle updatedVehicle,
+    required String logId,
+  }) {
+    callCount++;
+    return inner.deleteOdometerLog(
+      uid: uid,
+      updatedVehicle: updatedVehicle,
+      logId: logId,
+    );
+  }
+
+  @override
+  Future<void> upsertPlanItemsBatch(
+    String uid,
+    String vehicleId,
+    List<MaintenancePlanItem> items,
+  ) {
+    callCount++;
+    return inner.upsertPlanItemsBatch(uid, vehicleId, items);
+  }
+
+  @override
+  Future<void> saveFuelLogAtomic({
+    required String uid,
+    required String vehicleId,
+    required FuelLog log,
+    Vehicle? updatedVehicle,
+    OdometerLog? newOdometerLog,
+  }) {
+    callCount++;
+    return inner.saveFuelLogAtomic(
+      uid: uid,
+      vehicleId: vehicleId,
+      log: log,
+      updatedVehicle: updatedVehicle,
+      newOdometerLog: newOdometerLog,
+    );
+  }
+
+  @override
+  Future<void> deleteFuelLog({
+    required String uid,
+    required String vehicleId,
+    required String fuelLogId,
+  }) {
+    callCount++;
+    return inner.deleteFuelLog(
+      uid: uid,
+      vehicleId: vehicleId,
+      fuelLogId: fuelLogId,
+    );
+  }
+
+  @override
+  Future<void> upsertPartCatalogItem(
+    String uid,
+    String vehicleId,
+    SparePartItem item,
+  ) {
+    callCount++;
+    return inner.upsertPartCatalogItem(uid, vehicleId, item);
+  }
+
+  @override
+  Future<void> deletePartCatalogItem(
+    String uid,
+    String vehicleId,
+    String partId,
+  ) {
+    callCount++;
+    return inner.deletePartCatalogItem(uid, vehicleId, partId);
+  }
+
+  @override
+  Future<void> upsertCheckItem(
+    String uid,
+    String vehicleId,
+    CheckItem item,
+  ) {
+    callCount++;
+    return inner.upsertCheckItem(uid, vehicleId, item);
+  }
+
+  @override
+  Future<void> deleteCheckItem(
+    String uid,
+    String vehicleId,
+    String checkId,
+  ) {
+    callCount++;
+    return inner.deleteCheckItem(uid, vehicleId, checkId);
+  }
+
+  @override
+  Future<void> upsertWorkshop(
+    String uid,
+    String vehicleId,
+    Workshop workshop,
+  ) {
+    callCount++;
+    return inner.upsertWorkshop(uid, vehicleId, workshop);
+  }
+
+  @override
+  Future<void> deleteWorkshop(
+    String uid,
+    String vehicleId,
+    String workshopId,
+  ) {
+    callCount++;
+    return inner.deleteWorkshop(uid, vehicleId, workshopId);
+  }
 }
 
 class _FakeNotificationScheduler implements NotificationScheduler {
@@ -192,6 +322,8 @@ class _FakeExportPlatform implements FileExportPlatform {
       <({String filename, String content, String mimeType})>[];
   final List<({String filename, Uint8List bytes})> pdfFiles =
       <({String filename, Uint8List bytes})>[];
+  final List<({String filename, Uint8List bytes, String mimeType})> byteFiles =
+      <({String filename, Uint8List bytes, String mimeType})>[];
   String? pickedJson;
 
   @override
@@ -201,6 +333,15 @@ class _FakeExportPlatform implements FileExportPlatform {
     required String mimeType,
   }) async {
     textFiles.add((filename: filename, content: content, mimeType: mimeType));
+  }
+
+  @override
+  Future<void> shareOrDownloadBytes({
+    required String filename,
+    required Uint8List bytes,
+    required String mimeType,
+  }) async {
+    byteFiles.add((filename: filename, bytes: bytes, mimeType: mimeType));
   }
 
   @override
@@ -290,7 +431,10 @@ void main() {
       expect(find.byKey(const Key('preview_banner')), findsOneWidget);
       expect(find.text('116,000 km'), findsOneWidget);
 
-      // Navigate across all 4 tabs in Preview Mode
+      // Navigate across all 5 tabs in Preview Mode
+      await _tapVisible(tester, find.byKey(const Key('nav_tab_fuel')));
+      expect(find.text('Combustible GLP / Gasolina'), findsOneWidget);
+
       await _tapVisible(tester, find.byKey(const Key('nav_tab_history')));
       expect(find.text('Historial de mantenimientos'), findsOneWidget);
 
@@ -448,6 +592,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.scrollUntilVisible(
+        find.textContaining('Taller San Borja GLP'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.textContaining('Taller San Borja GLP'), findsOneWidget);
       expect(find.text('S/ 242.00'), findsOneWidget);
 
@@ -639,7 +788,7 @@ void main() {
   );
 
   testWidgets(
-    'Journey 8: Responsive layout (360x800, 840x900, 1280x800 + textScaler 1.3), zero overflow, zero tech jargon, Phase 2 scope guard',
+    'Journey 8: Responsive layout (360x800, 840x900, 1280x800 + textScaler 1.3), zero overflow, zero tech jargon',
     (WidgetTester tester) async {
       final List<({Size size, double scale, bool expectRail})> viewports =
           <({Size size, double scale, bool expectRail})>[
@@ -654,6 +803,10 @@ void main() {
           <({String key, String expectedHeading})>[
             (key: 'nav_tab_status', expectedHeading: 'Odómetro actual'),
             (
+              key: 'nav_tab_fuel',
+              expectedHeading: 'Combustible GLP / Gasolina',
+            ),
+            (
               key: 'nav_tab_history',
               expectedHeading: 'Historial de mantenimientos',
             ),
@@ -667,13 +820,6 @@ void main() {
         'cloud run',
         'flutter',
         'dart',
-      ];
-      const List<String> forbiddenPhase2 = <String>[
-        'subir foto',
-        'tomar foto',
-        'adjuntar boleta',
-        'tanqueada',
-        'recarga glp',
       ];
 
       for (final viewport in viewports) {
@@ -723,7 +869,7 @@ void main() {
             contains(const FontFeature.tabularFigures()),
           );
 
-          // Walk all 4 tabs and verify expected active tab heading + zero overflow
+          // Walk all 5 tabs and verify expected active tab heading + zero overflow
           for (final tab in tabExpectations) {
             await tester.tap(find.byKey(Key(tab.key)));
             await tester.pumpAndSettle();
@@ -747,14 +893,6 @@ void main() {
                 isFalse,
                 reason:
                     'Forbidden tech jargon "$term" found on ${tab.key} at ${viewport.size}',
-              );
-            }
-            for (final String term in forbiddenPhase2) {
-              expect(
-                visibleText.contains(term),
-                isFalse,
-                reason:
-                    'Forbidden Phase 2 copy "$term" found on ${tab.key} at ${viewport.size}',
               );
             }
           }
@@ -1647,9 +1785,11 @@ void main() {
         // 3. CostsBackupScreen: S/ 13,004,226.24 cumulative across Preventivo, Gasto anual & Gasto mensual
         await tester.tap(find.byKey(const Key('nav_tab_costs')));
         await tester.pumpAndSettle();
-        await tester.ensureVisible(find.text('Gasto anual'));
+        await tester.ensureVisible(find.text('Gasto anual en servicios'));
         await tester.pumpAndSettle();
-        await tester.ensureVisible(find.text('Gasto mensual reciente'));
+        await tester.ensureVisible(
+          find.text('Gasto mensual reciente en servicios'),
+        );
         await tester.pumpAndSettle();
         expect(find.text('S/ 13,004,226.24'), findsWidgets);
 
@@ -1663,6 +1803,154 @@ void main() {
         FlutterError.onError = oldHandler;
         await tester.binding.setSurfaceSize(null);
       }
+    },
+  );
+
+  testWidgets(
+    'Journey 15: Fuel logging & 42 L 80% GLP overfill alert',
+    (WidgetTester tester) async {
+      await _setSurfaceSize(tester, const Size(412, 915));
+      final harness = buildHarness();
+
+      await tester.pumpWidget(harness.app);
+      await tester.pumpAndSettle();
+
+      await _tapVisible(tester, find.byKey(const Key('nav_tab_fuel')));
+      expect(find.text('Combustible GLP / Gasolina'), findsOneWidget);
+
+      await _tapVisible(tester, find.byKey(const Key('fab_add_fuel')));
+      expect(find.byKey(const Key('fuel_form_sheet')), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('fuel_input_odometer')),
+        '116300',
+      );
+      await tester.enterText(
+        find.byKey(const Key('fuel_input_cost')),
+        '65.00',
+      );
+      await tester.enterText(
+        find.byKey(const Key('fuel_input_volume')),
+        '9.5',
+      );
+      await tester.enterText(
+        find.byKey(const Key('fuel_input_station')),
+        'Grifo Surquillo Demo',
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('fuel_overfill_warning')), findsOneWidget);
+      await _tapVisible(tester, find.byKey(const Key('fuel_btn_save')));
+
+      expect(find.byKey(const Key('fuel_form_sheet')), findsNothing);
+      expect(find.byKey(const Key('fuel_overfill_alert_card')), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.textContaining('Grifo Surquillo Demo'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.textContaining('Grifo Surquillo Demo'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Journey 16: Quick tools grid, 120k parts filter, odometer history & zero overflow at 360x800 @ 1.3x',
+    (WidgetTester tester) async {
+      final List<FlutterErrorDetails> errors = <FlutterErrorDetails>[];
+      final void Function(FlutterErrorDetails)? oldHandler =
+          FlutterError.onError;
+      FlutterError.onError = (FlutterErrorDetails details) {
+        errors.add(details);
+      };
+
+      try {
+        await tester.binding.setSurfaceSize(const Size(360, 800));
+        final harness = buildHarness();
+
+        await tester.pumpWidget(
+          MediaQuery(
+            data: const MediaQueryData(
+              size: Size(360, 800),
+              textScaler: TextScaler.linear(1.3),
+            ),
+            child: harness.app,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Parts catalog + 120k list filter
+        await _tapVisible(tester, find.byKey(const Key('btn_tool_parts')));
+        expect(find.byKey(const Key('parts_filter_120k')), findsOneWidget);
+        await _tapVisible(tester, find.byKey(const Key('parts_filter_120k')));
+        await _tapVisible(tester, find.byType(BackButton).first);
+
+        // Vault screen
+        await _tapVisible(tester, find.byKey(const Key('btn_tool_vault')));
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('vault_btn_save')),
+          250,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(find.byKey(const Key('vault_btn_save')), findsOneWidget);
+        await _tapVisible(tester, find.byType(BackButton).first);
+
+        // Check items ("Por revisar")
+        await _tapVisible(tester, find.byKey(const Key('btn_tool_checks')));
+        expect(find.byKey(const Key('fab_add_check_item')), findsOneWidget);
+        await _tapVisible(tester, find.byType(BackButton).first);
+
+        // Workshops directory
+        await _tapVisible(tester, find.byKey(const Key('btn_tool_workshops')));
+        expect(find.byKey(const Key('fab_add_workshop')), findsOneWidget);
+        await _tapVisible(tester, find.byType(BackButton).first);
+
+        // Odometer history sheet
+        await _tapVisible(
+          tester,
+          find.byKey(const Key('btn_edit_odometer_history')),
+        );
+        expect(find.byKey(const Key('odometer_history_sheet')), findsOneWidget);
+        Navigator.of(
+          tester.element(find.byKey(const Key('odometer_history_sheet'))),
+        ).pop();
+        await tester.pumpAndSettle();
+
+        expect(
+          errors,
+          isEmpty,
+          reason:
+              'Unexpected FlutterError(s) across Phase 2 tool screens at 360x800 @ 1.3x: $errors',
+        );
+      } finally {
+        FlutterError.onError = oldHandler;
+        await tester.binding.setSurfaceSize(null);
+      }
+    },
+  );
+
+  testWidgets(
+    'Journey 17: Costs TCO card, PDF receipt photo switch & Fuel CSV export',
+    (WidgetTester tester) async {
+      await _setSurfaceSize(tester, const Size(412, 915));
+      final harness = buildHarness();
+
+      await tester.pumpWidget(harness.app);
+      await tester.pumpAndSettle();
+
+      await _tapVisible(tester, find.byKey(const Key('nav_tab_costs')));
+      expect(find.byKey(const Key('costs_tco_card')), findsOneWidget);
+      expect(
+        find.byKey(const Key('costs_switch_include_receipt_photos')),
+        findsOneWidget,
+      );
+
+      await _tapVisible(tester, find.byKey(const Key('btn_export_fuel_csv')));
+      expect(
+        harness.exports.textFiles.any(
+          (f) => f.filename.contains('tanqueadas') && f.filename.endsWith('.csv'),
+        ),
+        isTrue,
+      );
     },
   );
 }

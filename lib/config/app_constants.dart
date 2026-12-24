@@ -17,7 +17,8 @@ abstract final class AppConstants {
   static const String webDomain = 'garage.saavedracbr.com';
   static const String calendarUidDomain = 'garage.saavedracbr.com';
   static const String backupAppIdentifier = 'garage-saavedracbr';
-  static const int backupSchemaVersion = 1;
+  static const int backupSchemaVersion = 2;
+  static const Set<int> supportedBackupSchemaVersions = <int>{1, 2};
 
   /// Named Cloud Firestore Enterprise database ID (NEVER use `(default)`).
   static const String firestoreDatabaseId = 'garage-db';
@@ -28,6 +29,10 @@ abstract final class AppConstants {
   static const String maintenancePlanCollection = 'maintenancePlan';
   static const String maintenanceRecordsCollection = 'maintenanceRecords';
   static const String odometerLogsCollection = 'odometerLogs';
+  static const String fuelLogsCollection = 'fuelLogs';
+  static const String partCatalogCollection = 'partCatalog';
+  static const String checkItemsCollection = 'checkItems';
+  static const String workshopsCollection = 'workshops';
 
   static const String defaultVehicleDocId = 'primary';
   static const String previewUserUid = 'preview';
@@ -216,9 +221,65 @@ abstract final class AppConstants {
   static const List<String> odometerLogSources = <String>[
     'manual',
     'maintenance',
+    'fuel',
     'onboarding',
     'import',
   ];
+
+  // Phase 2: Fuel, Storage Attachments, GLP Vault, Catalog, CheckItems, Workshops
+  static const double litersPerUsGallon = 3.785411784;
+  static const double defaultGlpTankCapacityLiters = 42.0;
+  static const double glpUsableFillRatio = 0.80;
+  static const double minGlpTankCapacityLiters = 10.0;
+  static const double maxGlpTankCapacityLiters = 200.0;
+  static const int maxGlpSystemBrandLength = 80;
+  static const int maxGlpTankBrandLength = 80;
+  static const int maxGlpTankSerialLength = 60;
+  static const int maxProviderLength = 80;
+  static const int maxPolicyNumberLength = 60;
+  static const int maxPhoneLength = 40;
+
+  static const int maxAttachmentBytes = 10 * 1024 * 1024;
+  static const int maxAttachmentNameLength = 120;
+  static const int maxAttachmentLabelLength = 80;
+  static const int maxAttachmentPathLength = 300;
+  static const int maxAttachmentsPerRecord = 5;
+  static const int maxVaultAttachments = 10;
+  static const List<String> allowedAttachmentMimeTypes = <String>[
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'application/pdf',
+  ];
+
+  static const List<String> fuelKinds = <String>['glp', 'gasoline'];
+  static const List<String> fuelVolumeUnits = <String>['gal', 'l'];
+  static const int maxFuelOctaneLength = 20;
+  static const double minFuelVolumeGallons = 0.05;
+  static const double maxFuelVolumeGallons = 200.0;
+  static const double maxFuelTotalCost = 5000.0;
+  static const double maxFuelPricePerGallon = 200.0;
+  static const double fuelPriceTolerance = 0.50;
+  static const int maxFuelStationLength = 120;
+  static const int maxFuelNotesLength = 1000;
+
+  static const int maxPartOemCodeLength = 80;
+  static const int maxPartEquivalentsLength = 400;
+  static const int maxPartSpecDetailLength = 400;
+  static const int maxPartUnitLabelLength = 24;
+  static const double maxCatalogPricePen = 100000.0;
+  static const int maxPartBuyingTipLength = 500;
+
+  static const List<String> checkItemStatuses = <String>['open', 'resolved'];
+  static const int maxCheckItemTitleLength = 140;
+  static const int maxCheckItemNotesLength = 1000;
+
+  static const int maxWorkshopNameLength = 120;
+  static const int maxWorkshopDistrictLength = 80;
+  static const int maxWorkshopAddressLength = 200;
+  static const int maxWorkshopSpecialtyLength = 40;
+  static const int maxWorkshopSpecialties = 10;
+  static const int maxWorkshopNotesLength = 1000;
 
   // ---------------------------------------------------------------------------
   // Android Local Notification Channels & Deterministic IDs

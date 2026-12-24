@@ -1,11 +1,16 @@
 import 'package:garage/config/app_constants.dart';
+import 'package:garage/domain/models/attachment_ref.dart';
 import 'package:garage/domain/models/backup_bundle.dart';
+import 'package:garage/domain/models/check_item.dart';
+import 'package:garage/domain/models/fuel_log.dart';
 import 'package:garage/domain/models/maintenance_part.dart';
 import 'package:garage/domain/models/maintenance_plan_item.dart';
 import 'package:garage/domain/models/maintenance_record.dart';
 import 'package:garage/domain/models/odometer_log.dart';
+import 'package:garage/domain/models/spare_part_item.dart';
 import 'package:garage/domain/models/user_preferences.dart';
 import 'package:garage/domain/models/vehicle.dart';
+import 'package:garage/domain/models/workshop.dart';
 
 /// Single domain validation violation with Spanish (Perú) user-facing message.
 class ValidationError {
@@ -438,6 +443,93 @@ abstract final class DomainValidators {
       );
     }
 
+    _validateOptionalString(
+      errors,
+      field: 'glpSystemBrand',
+      label: 'El sistema GLP',
+      value: vehicle.glpSystemBrand,
+      maxLength: AppConstants.maxGlpSystemBrandLength,
+    );
+    _validateOptionalString(
+      errors,
+      field: 'glpTankBrand',
+      label: 'La marca del tanque GLP',
+      value: vehicle.glpTankBrand,
+      maxLength: AppConstants.maxGlpTankBrandLength,
+    );
+    _validateOptionalString(
+      errors,
+      field: 'glpTankSerial',
+      label: 'La serie del tanque GLP',
+      value: vehicle.glpTankSerial,
+      maxLength: AppConstants.maxGlpTankSerialLength,
+    );
+    if (!isFiniteInRange(
+      vehicle.glpTankCapacityLiters,
+      AppConstants.minGlpTankCapacityLiters,
+      AppConstants.maxGlpTankCapacityLiters,
+    )) {
+      errors.add(
+        const ValidationError(
+          field: 'glpTankCapacityLiters',
+          message: 'La capacidad del tanque GLP debe estar entre 10 y 200 L.',
+          code: 'out_of_range',
+        ),
+      );
+    }
+    _validateOptionalString(
+      errors,
+      field: 'soatProvider',
+      label: 'La aseguradora SOAT',
+      value: vehicle.soatProvider,
+      maxLength: AppConstants.maxProviderLength,
+    );
+    _validateOptionalString(
+      errors,
+      field: 'soatPolicyNumber',
+      label: 'El número de póliza SOAT',
+      value: vehicle.soatPolicyNumber,
+      maxLength: AppConstants.maxPolicyNumberLength,
+    );
+    _validateOptionalString(
+      errors,
+      field: 'insuranceProvider',
+      label: 'La aseguradora vehicular',
+      value: vehicle.insuranceProvider,
+      maxLength: AppConstants.maxProviderLength,
+    );
+    _validateOptionalString(
+      errors,
+      field: 'insurancePolicyNumber',
+      label: 'El número de póliza',
+      value: vehicle.insurancePolicyNumber,
+      maxLength: AppConstants.maxPolicyNumberLength,
+    );
+    _validateOptionalString(
+      errors,
+      field: 'roadsidePhone',
+      label: 'El teléfono de auxilio vial',
+      value: vehicle.roadsidePhone,
+      maxLength: AppConstants.maxPhoneLength,
+    );
+    if (vehicle.vaultAttachments.length > AppConstants.maxVaultAttachments) {
+      errors.add(
+        const ValidationError(
+          field: 'vaultAttachments',
+          message:
+              'La bóveda admite hasta ${AppConstants.maxVaultAttachments} documentos adjuntos.',
+          code: 'max_items_exceeded',
+        ),
+      );
+    }
+    for (int i = 0; i < vehicle.vaultAttachments.length; i++) {
+      _appendPrefixed(
+        errors,
+        validateAttachment(vehicle.vaultAttachments[i]),
+        'vaultAttachments[$i].',
+      );
+    }
+
     return ValidationResult.fromErrors(errors);
   }
 
@@ -850,6 +942,24 @@ abstract final class DomainValidators {
       }
     }
 
+    if (record.attachments.length > AppConstants.maxAttachmentsPerRecord) {
+      errors.add(
+        const ValidationError(
+          field: 'attachments',
+          message:
+              'Un registro admite hasta ${AppConstants.maxAttachmentsPerRecord} archivos adjuntos.',
+          code: 'max_items_exceeded',
+        ),
+      );
+    }
+    for (int i = 0; i < record.attachments.length; i++) {
+      _appendPrefixed(
+        errors,
+        validateAttachment(record.attachments[i]),
+        'attachments[$i].',
+      );
+    }
+
     return ValidationResult.fromErrors(errors);
   }
 
@@ -896,17 +1006,476 @@ abstract final class DomainValidators {
     return ValidationResult.fromErrors(errors);
   }
 
-  /// Validates a complete [BackupBundle] envelope, caps, uniqueness, and all
-  /// nested entities.
+  /// Validates a Storage [AttachmentRef] metadata entry.
+  static ValidationResult validateAttachment(AttachmentRef ref) {
+    final List<ValidationError> errors = <ValidationError>[];
+    if (!isValidDocId(ref.id)) {
+      errors.add(
+        const ValidationError(
+          field: 'id',
+          message: 'El identificador del archivo adjunto es inválido.',
+          code: 'invalid_id',
+        ),
+      );
+    }
+    _validateRequiredString(
+      errors,
+      field: 'name',
+      label: 'El nombre del archivo',
+      value: ref.name,
+      maxLength: AppConstants.maxAttachmentNameLength,
+    );
+    _validateRequiredString(
+      errors,
+      field: 'storagePath',
+      label: 'La ruta del archivo',
+      value: ref.storagePath,
+      maxLength: AppConstants.maxAttachmentPathLength,
+    );
+    final List<String> segs = ref.storagePath.split('/');
+    if (segs.length != 6 ||
+        segs[0] != 'users' ||
+        !isValidUid(segs[1]) ||
+        segs[2] != 'vehicles' ||
+        !isValidDocId(segs[3]) ||
+        segs[4] != 'attachments' ||
+        segs[5].isEmpty ||
+        segs[5] == '.' ||
+        segs[5] == '..') {
+      errors.add(
+        const ValidationError(
+          field: 'storagePath',
+          message: 'La ruta de almacenamiento no pertenece a este vehículo.',
+          code: 'invalid_path',
+        ),
+      );
+    }
+    if (!AppConstants.allowedAttachmentMimeTypes.contains(ref.mimeType)) {
+      errors.add(
+        ValidationError(
+          field: 'mimeType',
+          message: 'Tipo de archivo no permitido (${ref.mimeType}).',
+          code: 'invalid_enum',
+        ),
+      );
+    }
+    if (ref.sizeBytes < 1 || ref.sizeBytes > AppConstants.maxAttachmentBytes) {
+      errors.add(
+        const ValidationError(
+          field: 'sizeBytes',
+          message: 'El archivo debe pesar entre 1 byte y 10 MB.',
+          code: 'out_of_range',
+        ),
+      );
+    }
+    _validateOptionalString(
+      errors,
+      field: 'label',
+      label: 'La etiqueta',
+      value: ref.label,
+      maxLength: AppConstants.maxAttachmentLabelLength,
+    );
+    return ValidationResult.fromErrors(errors);
+  }
+
+  /// Validates a [FuelLog] fill-up entry.
+  static ValidationResult validateFuelLog(FuelLog log, {DateTime? now}) {
+    final List<ValidationError> errors = <ValidationError>[];
+    if (!isValidDocId(log.id)) {
+      errors.add(
+        const ValidationError(
+          field: 'id',
+          message: 'El identificador de la tanqueada es inválido.',
+          code: 'invalid_id',
+        ),
+      );
+    }
+    if (now != null && _isMoreThanOneCalendarDayInFuture(log.date, now)) {
+      errors.add(
+        const ValidationError(
+          field: 'date',
+          message: 'La fecha no puede estar más de 1 día en el futuro.',
+          code: 'future_date',
+        ),
+      );
+    }
+    if (log.odometerKm < AppConstants.minOdometerKm ||
+        log.odometerKm > AppConstants.maxOdometerKm) {
+      errors.add(
+        const ValidationError(
+          field: 'odometerKm',
+          message: 'El odómetro debe estar entre 0 y 2,000,000 km.',
+          code: 'out_of_range',
+        ),
+      );
+    }
+    _validateOptionalString(
+      errors,
+      field: 'octane',
+      label: 'El octanaje',
+      value: log.octane,
+      maxLength: AppConstants.maxFuelOctaneLength,
+    );
+    final bool volValid = isFiniteInRange(
+      log.volumeGallons,
+      AppConstants.minFuelVolumeGallons,
+      AppConstants.maxFuelVolumeGallons,
+    );
+    if (!volValid) {
+      errors.add(
+        const ValidationError(
+          field: 'volumeGallons',
+          message: 'El volumen debe estar entre 0.05 y 200 gal.',
+          code: 'out_of_range',
+        ),
+      );
+    }
+    final bool costValid = isFiniteInRange(
+      log.totalCost,
+      0.0,
+      AppConstants.maxFuelTotalCost,
+    );
+    if (!costValid) {
+      errors.add(
+        const ValidationError(
+          field: 'totalCost',
+          message: 'El monto total debe estar entre S/ 0 y S/ 5,000.',
+          code: 'out_of_range',
+        ),
+      );
+    }
+    final bool priceValid = isFiniteInRange(
+      log.pricePerGallon,
+      0.0,
+      AppConstants.maxFuelPricePerGallon,
+    );
+    if (!priceValid) {
+      errors.add(
+        const ValidationError(
+          field: 'pricePerGallon',
+          message: 'El precio por galón debe estar entre S/ 0 y S/ 200.',
+          code: 'out_of_range',
+        ),
+      );
+    }
+    if (volValid && costValid && priceValid) {
+      final double tol = 0.01 * log.volumeGallons + 0.05;
+      if ((log.totalCost - (log.volumeGallons * log.pricePerGallon)).abs() >
+          tol) {
+        errors.add(
+          const ValidationError(
+            field: 'pricePerGallon',
+            message: 'El monto total no coincide con volumen x precio por galón.',
+            code: 'cost_mismatch',
+          ),
+        );
+      }
+    }
+    _validateOptionalString(
+      errors,
+      field: 'station',
+      label: 'El grifo / estación',
+      value: log.station,
+      maxLength: AppConstants.maxFuelStationLength,
+    );
+    _validateOptionalString(
+      errors,
+      field: 'notes',
+      label: 'Las notas',
+      value: log.notes,
+      maxLength: AppConstants.maxFuelNotesLength,
+    );
+    return ValidationResult.fromErrors(errors);
+  }
+
+  /// Validates a [SparePartItem] catalog entry.
+  static ValidationResult validateSparePartItem(SparePartItem item) {
+    final List<ValidationError> errors = <ValidationError>[];
+    if (!isValidDocId(item.id)) {
+      errors.add(
+        const ValidationError(
+          field: 'id',
+          message: 'El identificador del repuesto es inválido.',
+          code: 'invalid_id',
+        ),
+      );
+    }
+    if (item.catalogKey != null && item.catalogKey!.trim().isEmpty) {
+      errors.add(
+        const ValidationError(
+          field: 'catalogKey',
+          message: 'La clave de catálogo no puede estar vacía.',
+          code: 'required',
+        ),
+      );
+    } else if (item.catalogKey != null &&
+        item.catalogKey!.length > AppConstants.maxTemplateKeyLength) {
+      errors.add(
+        const ValidationError(
+          field: 'catalogKey',
+          message: 'La clave de catálogo supera el máximo permitido.',
+          code: 'max_length_exceeded',
+        ),
+      );
+    }
+    _validateRequiredString(
+      errors,
+      field: 'name',
+      label: 'El nombre del repuesto',
+      value: item.name,
+      maxLength: AppConstants.maxPartNameLength,
+    );
+    _validateOptionalString(
+      errors,
+      field: 'oemCode',
+      label: 'El código OEM',
+      value: item.oemCode,
+      maxLength: AppConstants.maxPartOemCodeLength,
+    );
+    _validateOptionalString(
+      errors,
+      field: 'aftermarketEquivalents',
+      label: 'Las equivalencias aftermarket',
+      value: item.aftermarketEquivalents,
+      maxLength: AppConstants.maxPartEquivalentsLength,
+    );
+    _validateOptionalString(
+      errors,
+      field: 'specDetail',
+      label: 'La especificación técnica',
+      value: item.specDetail,
+      maxLength: AppConstants.maxPartSpecDetailLength,
+    );
+    if (!isFiniteInRange(
+      item.defaultQuantity,
+      AppConstants.minPartQuantity,
+      AppConstants.maxPartQuantity,
+    )) {
+      errors.add(
+        const ValidationError(
+          field: 'defaultQuantity',
+          message: 'La cantidad sugerida debe estar entre 0.01 y 1,000.',
+          code: 'out_of_range',
+        ),
+      );
+    }
+    _validateRequiredString(
+      errors,
+      field: 'unitLabel',
+      label: 'La unidad',
+      value: item.unitLabel,
+      maxLength: AppConstants.maxPartUnitLabelLength,
+    );
+    if (!isFiniteInRange(
+      item.referencePricePen,
+      0.0,
+      AppConstants.maxCatalogPricePen,
+    )) {
+      errors.add(
+        const ValidationError(
+          field: 'referencePricePen',
+          message: 'El precio referencial debe estar entre S/ 0 y S/ 100,000.',
+          code: 'out_of_range',
+        ),
+      );
+    }
+    if (item.lastPaidPricePen != null &&
+        !isFiniteInRange(
+          item.lastPaidPricePen!,
+          0.0,
+          AppConstants.maxCatalogPricePen,
+        )) {
+      errors.add(
+        const ValidationError(
+          field: 'lastPaidPricePen',
+          message: 'El último precio pagado debe estar entre S/ 0 y S/ 100,000.',
+          code: 'out_of_range',
+        ),
+      );
+    }
+    _validateOptionalString(
+      errors,
+      field: 'preferredBrand',
+      label: 'La marca preferida',
+      value: item.preferredBrand,
+      maxLength: AppConstants.maxPartBrandLength,
+    );
+    _validateOptionalString(
+      errors,
+      field: 'buyingTip',
+      label: 'La recomendación de compra',
+      value: item.buyingTip,
+      maxLength: AppConstants.maxPartBuyingTipLength,
+    );
+    if (item.linkedPlanTemplateKey != null &&
+        item.linkedPlanTemplateKey!.trim().isEmpty) {
+      errors.add(
+        const ValidationError(
+          field: 'linkedPlanTemplateKey',
+          message: 'La regla vinculada no puede estar vacía.',
+          code: 'required',
+        ),
+      );
+    }
+    return ValidationResult.fromErrors(errors);
+  }
+
+  /// Validates a [CheckItem] ("Por revisar") entry.
+  static ValidationResult validateCheckItem(CheckItem item) {
+    final List<ValidationError> errors = <ValidationError>[];
+    if (!isValidDocId(item.id)) {
+      errors.add(
+        const ValidationError(
+          field: 'id',
+          message: 'El identificador de la observación es inválido.',
+          code: 'invalid_id',
+        ),
+      );
+    }
+    _validateRequiredString(
+      errors,
+      field: 'title',
+      label: 'La descripción',
+      value: item.title,
+      maxLength: AppConstants.maxCheckItemTitleLength,
+    );
+    if (item.reportedOdometerKm < AppConstants.minOdometerKm ||
+        item.reportedOdometerKm > AppConstants.maxOdometerKm) {
+      errors.add(
+        const ValidationError(
+          field: 'reportedOdometerKm',
+          message: 'El odómetro debe estar entre 0 y 2,000,000 km.',
+          code: 'out_of_range',
+        ),
+      );
+    }
+    _validateOptionalString(
+      errors,
+      field: 'notes',
+      label: 'Las notas',
+      value: item.notes,
+      maxLength: AppConstants.maxCheckItemNotesLength,
+    );
+    if (item.resolvedRecordId != null &&
+        !isValidDocId(item.resolvedRecordId!)) {
+      errors.add(
+        const ValidationError(
+          field: 'resolvedRecordId',
+          message: 'El registro vinculado es inválido.',
+          code: 'invalid_id',
+        ),
+      );
+    }
+    if (item.isOpen &&
+        (item.resolvedRecordId != null || item.resolvedAt != null)) {
+      errors.add(
+        const ValidationError(
+          field: 'status',
+          message: 'Una observación pendiente no puede tener datos de resolución.',
+          code: 'invariant_violation',
+        ),
+      );
+    }
+    if (item.isResolved && item.resolvedAt == null) {
+      errors.add(
+        const ValidationError(
+          field: 'resolvedAt',
+          message: 'Una observación resuelta debe incluir la fecha de cierre.',
+          code: 'invariant_violation',
+        ),
+      );
+    }
+    return ValidationResult.fromErrors(errors);
+  }
+
+  /// Validates a [Workshop] directory entry.
+  static ValidationResult validateWorkshop(Workshop workshop) {
+    final List<ValidationError> errors = <ValidationError>[];
+    if (!isValidDocId(workshop.id)) {
+      errors.add(
+        const ValidationError(
+          field: 'id',
+          message: 'El identificador del taller es inválido.',
+          code: 'invalid_id',
+        ),
+      );
+    }
+    _validateRequiredString(
+      errors,
+      field: 'name',
+      label: 'El nombre del taller',
+      value: workshop.name,
+      maxLength: AppConstants.maxWorkshopNameLength,
+    );
+    _validateOptionalString(
+      errors,
+      field: 'district',
+      label: 'El distrito',
+      value: workshop.district,
+      maxLength: AppConstants.maxWorkshopDistrictLength,
+    );
+    _validateOptionalString(
+      errors,
+      field: 'address',
+      label: 'La dirección',
+      value: workshop.address,
+      maxLength: AppConstants.maxWorkshopAddressLength,
+    );
+    _validateOptionalString(
+      errors,
+      field: 'phone',
+      label: 'El teléfono',
+      value: workshop.phone,
+      maxLength: AppConstants.maxPhoneLength,
+    );
+    _validateOptionalString(
+      errors,
+      field: 'whatsapp',
+      label: 'El número de WhatsApp',
+      value: workshop.whatsapp,
+      maxLength: AppConstants.maxPhoneLength,
+    );
+    if (workshop.specialties.length > AppConstants.maxWorkshopSpecialties) {
+      errors.add(
+        const ValidationError(
+          field: 'specialties',
+          message: 'Máximo 10 especialidades por taller.',
+          code: 'max_items_exceeded',
+        ),
+      );
+    }
+    for (int i = 0; i < workshop.specialties.length; i++) {
+      _validateRequiredString(
+        errors,
+        field: 'specialties[$i]',
+        label: 'La especialidad',
+        value: workshop.specialties[i],
+        maxLength: AppConstants.maxWorkshopSpecialtyLength,
+      );
+    }
+    _validateOptionalString(
+      errors,
+      field: 'notes',
+      label: 'Las notas',
+      value: workshop.notes,
+      maxLength: AppConstants.maxWorkshopNotesLength,
+    );
+    return ValidationResult.fromErrors(errors);
+  }
+
+  /// Validates a complete [BackupBundle] envelope (v1 or v2), caps, uniqueness,
+  /// and all nested entities.
   static ValidationResult validateBackupBundle(BackupBundle bundle) {
     final List<ValidationError> errors = <ValidationError>[];
 
-    if (bundle.schemaVersion != AppConstants.backupSchemaVersion) {
+    if (!AppConstants.supportedBackupSchemaVersions.contains(
+      bundle.schemaVersion,
+    )) {
       errors.add(
         ValidationError(
           field: 'schemaVersion',
           message:
-              'Versión de esquema no soportada (${bundle.schemaVersion}); se requiere versión ${AppConstants.backupSchemaVersion}.',
+              'Versión de esquema no soportada (${bundle.schemaVersion}); se requiere versión 1 o ${AppConstants.backupSchemaVersion}.',
           code: 'invalid_enum',
         ),
       );
@@ -1020,6 +1589,35 @@ abstract final class DomainValidators {
         errors,
         validateOdometerLog(log),
         'odometerLogs[$i].',
+      );
+    }
+
+    for (int i = 0; i < bundle.fuelLogs.length; i++) {
+      _appendPrefixed(
+        errors,
+        validateFuelLog(bundle.fuelLogs[i]),
+        'fuelLogs[$i].',
+      );
+    }
+    for (int i = 0; i < bundle.partCatalog.length; i++) {
+      _appendPrefixed(
+        errors,
+        validateSparePartItem(bundle.partCatalog[i]),
+        'partCatalog[$i].',
+      );
+    }
+    for (int i = 0; i < bundle.checkItems.length; i++) {
+      _appendPrefixed(
+        errors,
+        validateCheckItem(bundle.checkItems[i]),
+        'checkItems[$i].',
+      );
+    }
+    for (int i = 0; i < bundle.workshops.length; i++) {
+      _appendPrefixed(
+        errors,
+        validateWorkshop(bundle.workshops[i]),
+        'workshops[$i].',
       );
     }
 

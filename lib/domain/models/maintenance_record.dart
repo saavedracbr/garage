@@ -1,11 +1,12 @@
+import 'package:garage/domain/models/attachment_ref.dart';
 import 'package:garage/domain/models/enums.dart';
 import 'package:garage/domain/models/maintenance_part.dart';
 
 /// Logged maintenance service persisted at
 /// `users/{uid}/vehicles/{vehicleId}/maintenanceRecords/{recordId}`.
 class MaintenanceRecord {
-  /// Exact keys stored inside a Firestore `maintenanceRecords/{recordId}` document.
-  static const Set<String> firestoreFields = <String>{
+  /// Required Phase 1 keys stored in every `maintenanceRecords/{recordId}` document.
+  static const Set<String> requiredFirestoreFields = <String>{
     'date',
     'odometerKm',
     'type',
@@ -20,6 +21,12 @@ class MaintenanceRecord {
     'notes',
     'createdAt',
     'updatedAt',
+  };
+
+  /// All allowed keys stored inside a Firestore `maintenanceRecords/{recordId}` document.
+  static const Set<String> firestoreFields = <String>{
+    ...requiredFirestoreFields,
+    'attachments',
   };
 
   /// Firestore document ID.
@@ -61,6 +68,9 @@ class MaintenanceRecord {
   /// Optional mechanic or ownership notes (max 2000 chars).
   final String notes;
 
+  /// Optional receipt photos or PDF attachments stored in Cloud Storage (max 5).
+  final List<AttachmentRef> attachments;
+
   /// Creation timestamp (immutable once created).
   final DateTime createdAt;
 
@@ -82,6 +92,7 @@ class MaintenanceRecord {
     this.parts = const <MaintenancePart>[],
     this.linkedPlanItemIds = const <String>[],
     this.notes = '',
+    this.attachments = const <AttachmentRef>[],
     required this.createdAt,
     required this.updatedAt,
   });
@@ -100,6 +111,7 @@ class MaintenanceRecord {
     List<MaintenancePart> parts = const <MaintenancePart>[],
     List<String> linkedPlanItemIds = const <String>[],
     String notes = '',
+    List<AttachmentRef> attachments = const <AttachmentRef>[],
     required DateTime createdAt,
     DateTime? updatedAt,
   }) {
@@ -108,6 +120,8 @@ class MaintenanceRecord {
     final List<String> immutableLinked = List<String>.unmodifiable(
       linkedPlanItemIds,
     );
+    final List<AttachmentRef> immutableAttachments =
+        List<AttachmentRef>.unmodifiable(attachments);
     final double normalizedLabor = round2(laborCost);
     final double computedParts = computePartsCost(immutableParts);
     final double computedTotal = computeTotalCost(
@@ -128,6 +142,7 @@ class MaintenanceRecord {
       parts: immutableParts,
       linkedPlanItemIds: immutableLinked,
       notes: notes,
+      attachments: immutableAttachments,
       createdAt: createdAt,
       updatedAt: updatedAt ?? createdAt,
     );
@@ -166,6 +181,7 @@ class MaintenanceRecord {
     List<MaintenancePart>? parts,
     List<String>? linkedPlanItemIds,
     String? notes,
+    List<AttachmentRef>? attachments,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -175,6 +191,8 @@ class MaintenanceRecord {
     final List<String> nextLinked = List<String>.unmodifiable(
       linkedPlanItemIds ?? this.linkedPlanItemIds,
     );
+    final List<AttachmentRef> nextAttachments =
+        List<AttachmentRef>.unmodifiable(attachments ?? this.attachments);
     final double nextLabor = laborCost ?? this.laborCost;
     final double nextPartsCost =
         partsCost ??
@@ -199,12 +217,13 @@ class MaintenanceRecord {
       parts: nextParts,
       linkedPlanItemIds: nextLinked,
       notes: notes ?? this.notes,
+      attachments: nextAttachments,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
   }
 
-  /// Serializes to JSON including `'id'` and all 14 Firestore fields.
+  /// Serializes to JSON including `'id'` and all Firestore fields.
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'id': id,
@@ -220,6 +239,9 @@ class MaintenanceRecord {
       'parts': parts.map((MaintenancePart p) => p.toJson()).toList(),
       'linkedPlanItemIds': List<String>.from(linkedPlanItemIds),
       'notes': notes,
+      'attachments': attachments
+          .map((AttachmentRef a) => a.toJson())
+          .toList(),
       'createdAt': createdAt.toUtc().toIso8601String(),
       'updatedAt': updatedAt.toUtc().toIso8601String(),
     };
@@ -265,6 +287,25 @@ class MaintenanceRecord {
       parsedLinked.add(entry);
     }
 
+    final List<AttachmentRef> parsedAttachments = <AttachmentRef>[];
+    final Object? rawAttachments = json['attachments'];
+    if (rawAttachments != null) {
+      if (rawAttachments is! List) {
+        throw const FormatException(
+          'Campo "attachments" inválido (se esperaba lista).',
+        );
+      }
+      for (int i = 0; i < rawAttachments.length; i++) {
+        final Object? entry = rawAttachments[i];
+        if (entry is! Map<String, dynamic>) {
+          throw FormatException(
+            'Elemento attachments[$i] inválido (se esperaba objeto JSON).',
+          );
+        }
+        parsedAttachments.add(AttachmentRef.fromJson(entry));
+      }
+    }
+
     return MaintenanceRecord(
       id: idOverride ?? _requireString(json, 'id'),
       date: _requireUtcDateTime(json, 'date'),
@@ -279,6 +320,7 @@ class MaintenanceRecord {
       parts: List<MaintenancePart>.unmodifiable(parsedParts),
       linkedPlanItemIds: List<String>.unmodifiable(parsedLinked),
       notes: _optionalString(json, 'notes'),
+      attachments: List<AttachmentRef>.unmodifiable(parsedAttachments),
       createdAt: _requireUtcDateTime(json, 'createdAt'),
       updatedAt: _requireUtcDateTime(json, 'updatedAt'),
     );
@@ -301,6 +343,7 @@ class MaintenanceRecord {
         _listEquals(other.parts, parts) &&
         _listEquals(other.linkedPlanItemIds, linkedPlanItemIds) &&
         other.notes == notes &&
+        _listEquals(other.attachments, attachments) &&
         other.createdAt.toUtc() == createdAt.toUtc() &&
         other.updatedAt.toUtc() == updatedAt.toUtc();
   }
@@ -320,6 +363,7 @@ class MaintenanceRecord {
     Object.hashAll(parts),
     Object.hashAll(linkedPlanItemIds),
     notes,
+    Object.hashAll(attachments),
     createdAt.toUtc(),
     updatedAt.toUtc(),
   );
@@ -328,7 +372,8 @@ class MaintenanceRecord {
   String toString() =>
       'MaintenanceRecord(id: $id, date: $date, odometerKm: $odometerKm, '
       'type: ${type.wireValue}, title: $title, totalCost: $totalCost, '
-      'parts: ${parts.length}, linkedPlanItemIds: ${linkedPlanItemIds.length})';
+      'parts: ${parts.length}, linkedPlanItemIds: ${linkedPlanItemIds.length}, '
+      'attachments: ${attachments.length})';
 }
 
 bool _listEquals<T>(List<T> a, List<T> b) {

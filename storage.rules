@@ -1,0 +1,46 @@
+rules_version = '2';
+
+// Owner-only Cloud Storage security rules for Garage receipt photos & legal PDFs.
+// Path: /users/{userId}/vehicles/{vehicleId}/attachments/{attachmentFile}
+// Constraints: <= 10 MB, image/jpeg | image/png | image/webp | application/pdf.
+// Delete is separated from create/update because request.resource is null on delete.
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function isValidDocId(id) {
+      return id is string &&
+        id.matches('^[a-zA-Z0-9_-]{1,64}$') &&
+        !id.matches('^(__|___|__.*__)$');
+    }
+
+    function isValidAttachmentFile(file) {
+      return file is string &&
+        file.matches('^[a-zA-Z0-9._-]{1,120}$') &&
+        !file.matches('^([.][.]?)$');
+    }
+
+    match /users/{userId}/vehicles/{vehicleId}/attachments/{attachmentFile} {
+      allow read: if isOwner(userId) &&
+        isValidDocId(vehicleId) &&
+        isValidAttachmentFile(attachmentFile);
+      allow create, update: if isOwner(userId) &&
+        isValidDocId(vehicleId) &&
+        isValidAttachmentFile(attachmentFile) &&
+        request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 10 * 1024 * 1024 &&
+        request.resource.contentType != null &&
+        request.resource.contentType.matches('^(image/(jpeg|png|webp)|application/pdf)$');
+      allow delete: if isOwner(userId) &&
+        isValidDocId(vehicleId) &&
+        isValidAttachmentFile(attachmentFile);
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

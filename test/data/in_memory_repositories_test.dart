@@ -218,11 +218,11 @@ void main() {
         await repo.upsertPlanItem(uid, vehicle.id, customItem);
         snap = await repo.loadWorkspace(uid);
         expect(snap.planItems.first.id, 'custom_rule_1');
-        expect(snap.planItems, hasLength(19));
+        expect(snap.planItems, hasLength(KiaRio2012GlpTemplate.itemCount + 1));
 
         await repo.deletePlanItem(uid, vehicle.id, 'custom_rule_1');
         snap = await repo.loadWorkspace(uid);
-        expect(snap.planItems, hasLength(18));
+        expect(snap.planItems, hasLength(KiaRio2012GlpTemplate.itemCount));
 
         // Atomic record creation updating linked plan item, vehicle, and odometer log.
         final MaintenancePlanItem oilItem = snap.planItems.firstWhere(
@@ -411,7 +411,7 @@ void main() {
         expect(restored.preferences.uid, targetUid);
         expect(restored.preferences.createdAt.toUtc(), t0);
         expect(restored.vehicle!.id, AppConstants.defaultVehicleDocId);
-        expect(restored.planItems, hasLength(18));
+        expect(restored.planItems, hasLength(KiaRio2012GlpTemplate.itemCount));
         expect(restored.records, hasLength(3));
         expect(restored.odometerLogs, hasLength(4));
       },

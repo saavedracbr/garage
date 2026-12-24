@@ -20,6 +20,13 @@ class StubFileExportPlatform implements FileExportPlatform {
   }) async {}
 
   @override
+  Future<void> shareOrDownloadBytes({
+    required String filename,
+    required Uint8List bytes,
+    required String mimeType,
+  }) async {}
+
+  @override
   Future<String?> pickJsonFileContent() async => null;
 }
 

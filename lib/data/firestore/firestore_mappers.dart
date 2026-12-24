@@ -1,39 +1,30 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:garage/config/app_constants.dart';
+import 'package:garage/domain/models/attachment_ref.dart';
+import 'package:garage/domain/models/check_item.dart';
 import 'package:garage/domain/models/enums.dart';
+import 'package:garage/domain/models/fuel_log.dart';
 import 'package:garage/domain/models/maintenance_part.dart';
 import 'package:garage/domain/models/maintenance_plan_item.dart';
 import 'package:garage/domain/models/maintenance_record.dart';
 import 'package:garage/domain/models/odometer_log.dart';
+import 'package:garage/domain/models/spare_part_item.dart';
 import 'package:garage/domain/models/user_preferences.dart';
 import 'package:garage/domain/models/vehicle.dart';
+import 'package:garage/domain/models/workshop.dart';
 
-/// Lossless Firestore `Timestamp` and document-map mappers for all 5 Firestore
-/// entities plus nested [MaintenancePart].
+/// Lossless Firestore `Timestamp` and document-map mappers for all 9 Firestore
+/// collections plus nested [MaintenancePart] and [AttachmentRef].
 ///
-/// Guarantees:
-/// - Exact 1:1 field-set parity with `*.firestoreFields` & `MaintenancePart.wireFields`.
-/// - Excludes `'id'` from the 4 subcollection document maps (uses `doc.id` on read).
-/// - Emits explicit `null` for nullable [MaintenancePlanItem] fields.
-/// - Normalizes all timestamps to millisecond-precision UTC via
-///   `Timestamp.fromMillisecondsSinceEpoch(dt.toUtc().millisecondsSinceEpoch)`
-///   on write and `DateTime.fromMillisecondsSinceEpoch(..., isUtc: true)` on
-///   read so Android VM (microsecond) and Flutter Web (millisecond) produce
-///   bit-for-bit identical timestamps and timezone differences never skew dates.
-/// - Safely decodes WASM/JS whole-number doubles and `List<dynamic>` fields.
-/// - Preserves monetary fields verbatim on read so validators can detect tampering.
+/// Retrocompatible with Phase 1 live documents: missing optional Phase 2
+/// fields on `Vehicle` and `MaintenanceRecord` decode cleanly to safe defaults.
 abstract final class FirestoreMappers {
-  /// Encodes a [DateTime] into a millisecond-precision UTC Firestore [Timestamp]
-  /// so Android VM and Flutter Web always serialize bit-for-bit identical values.
   static Timestamp toTimestamp(DateTime value) =>
       Timestamp.fromMillisecondsSinceEpoch(value.toUtc().millisecondsSinceEpoch);
 
-  /// Encodes a nullable [DateTime] into a nullable millisecond-precision UTC
-  /// Firestore [Timestamp].
   static Timestamp? toNullableTimestamp(DateTime? value) =>
       value == null ? null : toTimestamp(value);
 
-  /// Decodes a Firestore [Timestamp] (or defensive [DateTime]) into a
-  /// millisecond-precision UTC [DateTime].
   static DateTime fromTimestamp(Object? value, String fieldName) {
     if (value is Timestamp) {
       return DateTime.fromMillisecondsSinceEpoch(
@@ -52,17 +43,68 @@ abstract final class FirestoreMappers {
     );
   }
 
-  /// Decodes a nullable Firestore [Timestamp] into a nullable UTC [DateTime].
   static DateTime? fromNullableTimestamp(Object? value, String fieldName) {
     if (value == null) return null;
     return fromTimestamp(value, fieldName);
   }
 
   // ---------------------------------------------------------------------------
+  // AttachmentRef (embedded inside Vehicle.vaultAttachments & Record.attachments)
+  // ---------------------------------------------------------------------------
+
+  static Map<String, dynamic> attachmentToFirestore(AttachmentRef ref) {
+    return <String, dynamic>{
+      'id': ref.id,
+      'name': ref.name,
+      'storagePath': ref.storagePath,
+      'mimeType': ref.mimeType,
+      'sizeBytes': ref.sizeBytes,
+      'label': ref.label,
+      'uploadedAt': toTimestamp(ref.uploadedAt),
+    };
+  }
+
+  static AttachmentRef attachmentFromFirestore(Map<String, dynamic> data) {
+    return AttachmentRef(
+      id: _requireString(data, 'id'),
+      name: _requireString(data, 'name'),
+      storagePath: _requireString(data, 'storagePath'),
+      mimeType: _requireString(data, 'mimeType'),
+      sizeBytes: _requireInt(data, 'sizeBytes'),
+      label: _optionalString(data, 'label'),
+      uploadedAt: fromTimestamp(data['uploadedAt'], 'uploadedAt'),
+    );
+  }
+
+  static List<AttachmentRef> _parseAttachmentList(
+    Object? raw,
+    String fieldName,
+  ) {
+    if (raw == null) return const <AttachmentRef>[];
+    if (raw is! List<dynamic>) {
+      throw FormatException(
+        'Campo "$fieldName" inválido (se esperaba lista).',
+      );
+    }
+    final List<AttachmentRef> out = <AttachmentRef>[];
+    for (int i = 0; i < raw.length; i++) {
+      final Object? entry = raw[i];
+      if (entry is! Map<dynamic, dynamic>) {
+        throw FormatException(
+          'Elemento $fieldName[$i] inválido (se esperaba mapa).',
+        );
+      }
+      out.add(
+        attachmentFromFirestore(_castStringKeyMap(entry, '$fieldName[$i]')),
+      );
+    }
+    return List<AttachmentRef>.unmodifiable(out);
+  }
+
+  // ---------------------------------------------------------------------------
   // UserPreferences (`users/{uid}`)
   // ---------------------------------------------------------------------------
 
-  /// Encodes [UserPreferences] into exact `UserPreferences.firestoreFields` (12 keys).
   static Map<String, dynamic> userPreferencesToFirestore(
     UserPreferences prefs,
   ) {
@@ -82,7 +124,6 @@ abstract final class FirestoreMappers {
     };
   }
 
-  /// Decodes a Firestore `users/{uid}` map into [UserPreferences].
   static UserPreferences userPreferencesFromFirestore(
     Map<String, dynamic> data, {
     String? uidOverride,
@@ -110,7 +151,6 @@ abstract final class FirestoreMappers {
   // Vehicle (`users/{uid}/vehicles/{vehicleId}`)
   // ---------------------------------------------------------------------------
 
-  /// Encodes [Vehicle] into exact `Vehicle.firestoreFields` (18 keys, excluding `'id'`).
   static Map<String, dynamic> vehicleToFirestore(Vehicle vehicle) {
     return <String, dynamic>{
       'make': vehicle.make,
@@ -129,12 +169,26 @@ abstract final class FirestoreMappers {
       'lastOdometerDate': toTimestamp(vehicle.lastOdometerDate),
       'avgKmPerDay': vehicle.avgKmPerDay,
       'baselineCompleted': vehicle.baselineCompleted,
+      'glpSystemBrand': vehicle.glpSystemBrand,
+      'glpTankBrand': vehicle.glpTankBrand,
+      'glpTankSerial': vehicle.glpTankSerial,
+      'glpTankCapacityLiters': vehicle.glpTankCapacityLiters,
+      'glpTankManufactureDate': toNullableTimestamp(
+        vehicle.glpTankManufactureDate,
+      ),
+      'soatProvider': vehicle.soatProvider,
+      'soatPolicyNumber': vehicle.soatPolicyNumber,
+      'insuranceProvider': vehicle.insuranceProvider,
+      'insurancePolicyNumber': vehicle.insurancePolicyNumber,
+      'roadsidePhone': vehicle.roadsidePhone,
+      'vaultAttachments': vehicle.vaultAttachments
+          .map(attachmentToFirestore)
+          .toList(growable: false),
       'createdAt': toTimestamp(vehicle.createdAt),
       'updatedAt': toTimestamp(vehicle.updatedAt),
     };
   }
 
-  /// Decodes a Firestore `vehicles/{vehicleId}` document into [Vehicle].
   static Vehicle vehicleFromFirestore(String id, Map<String, dynamic> data) {
     return Vehicle(
       id: id,
@@ -157,6 +211,27 @@ abstract final class FirestoreMappers {
       ),
       avgKmPerDay: _requireDouble(data, 'avgKmPerDay'),
       baselineCompleted: _requireBool(data, 'baselineCompleted'),
+      glpSystemBrand: _optionalString(data, 'glpSystemBrand'),
+      glpTankBrand: _optionalString(data, 'glpTankBrand'),
+      glpTankSerial: _optionalString(data, 'glpTankSerial'),
+      glpTankCapacityLiters: _optionalDouble(
+        data,
+        'glpTankCapacityLiters',
+        AppConstants.defaultGlpTankCapacityLiters,
+      ),
+      glpTankManufactureDate: fromNullableTimestamp(
+        data['glpTankManufactureDate'],
+        'glpTankManufactureDate',
+      ),
+      soatProvider: _optionalString(data, 'soatProvider'),
+      soatPolicyNumber: _optionalString(data, 'soatPolicyNumber'),
+      insuranceProvider: _optionalString(data, 'insuranceProvider'),
+      insurancePolicyNumber: _optionalString(data, 'insurancePolicyNumber'),
+      roadsidePhone: _optionalString(data, 'roadsidePhone'),
+      vaultAttachments: _parseAttachmentList(
+        data['vaultAttachments'],
+        'vaultAttachments',
+      ),
       createdAt: fromTimestamp(data['createdAt'], 'createdAt'),
       updatedAt: fromTimestamp(data['updatedAt'], 'updatedAt'),
     );
@@ -166,8 +241,6 @@ abstract final class FirestoreMappers {
   // MaintenancePlanItem (`.../maintenancePlan/{itemId}`)
   // ---------------------------------------------------------------------------
 
-  /// Encodes [MaintenancePlanItem] into exact `MaintenancePlanItem.firestoreFields`
-  /// (14 keys, excluding `'id'`, emitting explicit `null` for unset nullable fields).
   static Map<String, dynamic> planItemToFirestore(MaintenancePlanItem item) {
     return <String, dynamic>{
       'templateKey': item.templateKey,
@@ -187,7 +260,6 @@ abstract final class FirestoreMappers {
     };
   }
 
-  /// Decodes a Firestore `maintenancePlan/{itemId}` document into [MaintenancePlanItem].
   static MaintenancePlanItem planItemFromFirestore(
     String id,
     Map<String, dynamic> data,
@@ -217,7 +289,6 @@ abstract final class FirestoreMappers {
   // MaintenancePart (nested inside `maintenanceRecords/{recordId}.parts`)
   // ---------------------------------------------------------------------------
 
-  /// Encodes [MaintenancePart] into exact `MaintenancePart.wireFields` (6 keys).
   static Map<String, dynamic> partToFirestore(MaintenancePart part) {
     return <String, dynamic>{
       'name': part.name,
@@ -229,8 +300,6 @@ abstract final class FirestoreMappers {
     };
   }
 
-  /// Decodes a Firestore map entry into [MaintenancePart], preserving monetary
-  /// fields verbatim so domain validators catch tampered values.
   static MaintenancePart partFromFirestore(Map<String, dynamic> data) {
     return MaintenancePart(
       name: _requireString(data, 'name'),
@@ -246,8 +315,6 @@ abstract final class FirestoreMappers {
   // MaintenanceRecord (`.../maintenanceRecords/{recordId}`)
   // ---------------------------------------------------------------------------
 
-  /// Encodes [MaintenanceRecord] into exact `MaintenanceRecord.firestoreFields`
-  /// (14 keys, excluding `'id'`).
   static Map<String, dynamic> recordToFirestore(MaintenanceRecord record) {
     return <String, dynamic>{
       'date': toTimestamp(record.date),
@@ -262,13 +329,14 @@ abstract final class FirestoreMappers {
       'parts': record.parts.map(partToFirestore).toList(growable: false),
       'linkedPlanItemIds': List<String>.from(record.linkedPlanItemIds),
       'notes': record.notes,
+      'attachments': record.attachments
+          .map(attachmentToFirestore)
+          .toList(growable: false),
       'createdAt': toTimestamp(record.createdAt),
       'updatedAt': toTimestamp(record.updatedAt),
     };
   }
 
-  /// Decodes a Firestore `maintenanceRecords/{recordId}` document into
-  /// [MaintenanceRecord], preserving monetary values verbatim.
   static MaintenanceRecord recordFromFirestore(
     String id,
     Map<String, dynamic> data,
@@ -287,11 +355,7 @@ abstract final class FirestoreMappers {
           'Elemento parts[$i] inválido (se esperaba mapa).',
         );
       }
-      final Map<String, dynamic> partMap = _castStringKeyMap(
-        entry,
-        'parts[$i]',
-      );
-      parsedParts.add(partFromFirestore(partMap));
+      parsedParts.add(partFromFirestore(_castStringKeyMap(entry, 'parts[$i]')));
     }
 
     final Object? rawLinked = data['linkedPlanItemIds'];
@@ -325,6 +389,7 @@ abstract final class FirestoreMappers {
       parts: List<MaintenancePart>.unmodifiable(parsedParts),
       linkedPlanItemIds: List<String>.unmodifiable(parsedLinked),
       notes: _optionalString(data, 'notes'),
+      attachments: _parseAttachmentList(data['attachments'], 'attachments'),
       createdAt: fromTimestamp(data['createdAt'], 'createdAt'),
       updatedAt: fromTimestamp(data['updatedAt'], 'updatedAt'),
     );
@@ -334,8 +399,6 @@ abstract final class FirestoreMappers {
   // OdometerLog (`.../odometerLogs/{logId}`)
   // ---------------------------------------------------------------------------
 
-  /// Encodes [OdometerLog] into exact `OdometerLog.firestoreFields`
-  /// (4 keys, excluding `'id'`).
   static Map<String, dynamic> odometerLogToFirestore(OdometerLog log) {
     return <String, dynamic>{
       'date': toTimestamp(log.date),
@@ -345,7 +408,6 @@ abstract final class FirestoreMappers {
     };
   }
 
-  /// Decodes a Firestore `odometerLogs/{logId}` document into [OdometerLog].
   static OdometerLog odometerLogFromFirestore(
     String id,
     Map<String, dynamic> data,
@@ -356,6 +418,189 @@ abstract final class FirestoreMappers {
       odometerKm: _requireInt(data, 'odometerKm'),
       source: OdometerLogSource.fromWire(_requireString(data, 'source')),
       createdAt: fromTimestamp(data['createdAt'], 'createdAt'),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // FuelLog (`.../fuelLogs/{fuelLogId}`)
+  // ---------------------------------------------------------------------------
+
+  static Map<String, dynamic> fuelLogToFirestore(FuelLog log) {
+    return <String, dynamic>{
+      'date': toTimestamp(log.date),
+      'odometerKm': log.odometerKm,
+      'fuelKind': log.fuelKind.toWire(),
+      'octane': log.octane,
+      'volumeGallons': log.volumeGallons,
+      'inputUnit': log.inputUnit.toWire(),
+      'totalCost': log.totalCost,
+      'pricePerGallon': log.pricePerGallon,
+      'fullTank': log.fullTank,
+      'station': log.station,
+      'notes': log.notes,
+      'createdAt': toTimestamp(log.createdAt),
+      'updatedAt': toTimestamp(log.updatedAt),
+    };
+  }
+
+  static FuelLog fuelLogFromFirestore(String id, Map<String, dynamic> data) {
+    return FuelLog(
+      id: id,
+      date: fromTimestamp(data['date'], 'date'),
+      odometerKm: _requireInt(data, 'odometerKm'),
+      fuelKind: FuelKind.fromWire(_requireString(data, 'fuelKind')),
+      octane: _optionalString(data, 'octane'),
+      volumeGallons: _requireDouble(data, 'volumeGallons'),
+      inputUnit: FuelVolumeUnit.fromWire(_requireString(data, 'inputUnit')),
+      totalCost: _requireDouble(data, 'totalCost'),
+      pricePerGallon: _requireDouble(data, 'pricePerGallon'),
+      fullTank: _requireBool(data, 'fullTank'),
+      station: _optionalString(data, 'station'),
+      notes: _optionalString(data, 'notes'),
+      createdAt: fromTimestamp(data['createdAt'], 'createdAt'),
+      updatedAt: fromTimestamp(data['updatedAt'], 'updatedAt'),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // SparePartItem (`.../partCatalog/{partId}`)
+  // ---------------------------------------------------------------------------
+
+  static Map<String, dynamic> sparePartToFirestore(SparePartItem item) {
+    return <String, dynamic>{
+      'catalogKey': item.catalogKey,
+      'name': item.name,
+      'category': item.category.toWire(),
+      'oemCode': item.oemCode,
+      'aftermarketEquivalents': item.aftermarketEquivalents,
+      'specDetail': item.specDetail,
+      'defaultQuantity': item.defaultQuantity,
+      'unitLabel': item.unitLabel,
+      'referencePricePen': item.referencePricePen,
+      'lastPaidPricePen': item.lastPaidPricePen,
+      'preferredBrand': item.preferredBrand,
+      'buyingTip': item.buyingTip,
+      'linkedPlanTemplateKey': item.linkedPlanTemplateKey,
+      'includeIn120kList': item.includeIn120kList,
+      'isCustom': item.isCustom,
+      'createdAt': toTimestamp(item.createdAt),
+      'updatedAt': toTimestamp(item.updatedAt),
+    };
+  }
+
+  static SparePartItem sparePartFromFirestore(
+    String id,
+    Map<String, dynamic> data,
+  ) {
+    return SparePartItem(
+      id: id,
+      catalogKey: _nullableString(data, 'catalogKey'),
+      name: _requireString(data, 'name'),
+      category: MaintenanceCategory.fromWire(_requireString(data, 'category')),
+      oemCode: _optionalString(data, 'oemCode'),
+      aftermarketEquivalents: _optionalString(data, 'aftermarketEquivalents'),
+      specDetail: _optionalString(data, 'specDetail'),
+      defaultQuantity: _requireDouble(data, 'defaultQuantity'),
+      unitLabel: _requireString(data, 'unitLabel'),
+      referencePricePen: _requireDouble(data, 'referencePricePen'),
+      lastPaidPricePen: _nullableDouble(data, 'lastPaidPricePen'),
+      preferredBrand: _optionalString(data, 'preferredBrand'),
+      buyingTip: _optionalString(data, 'buyingTip'),
+      linkedPlanTemplateKey: _nullableString(data, 'linkedPlanTemplateKey'),
+      includeIn120kList: _requireBool(data, 'includeIn120kList'),
+      isCustom: _requireBool(data, 'isCustom'),
+      createdAt: fromTimestamp(data['createdAt'], 'createdAt'),
+      updatedAt: fromTimestamp(data['updatedAt'], 'updatedAt'),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // CheckItem (`.../checkItems/{checkId}`)
+  // ---------------------------------------------------------------------------
+
+  static Map<String, dynamic> checkItemToFirestore(CheckItem item) {
+    return <String, dynamic>{
+      'title': item.title,
+      'category': item.category.toWire(),
+      'priority': item.priority.toWire(),
+      'status': item.status.toWire(),
+      'reportedDate': toTimestamp(item.reportedDate),
+      'reportedOdometerKm': item.reportedOdometerKm,
+      'notes': item.notes,
+      'resolvedRecordId': item.resolvedRecordId,
+      'resolvedAt': toNullableTimestamp(item.resolvedAt),
+      'createdAt': toTimestamp(item.createdAt),
+      'updatedAt': toTimestamp(item.updatedAt),
+    };
+  }
+
+  static CheckItem checkItemFromFirestore(
+    String id,
+    Map<String, dynamic> data,
+  ) {
+    return CheckItem(
+      id: id,
+      title: _requireString(data, 'title'),
+      category: MaintenanceCategory.fromWire(_requireString(data, 'category')),
+      priority: Criticality.fromWire(_requireString(data, 'priority')),
+      status: CheckItemStatus.fromWire(_requireString(data, 'status')),
+      reportedDate: fromTimestamp(data['reportedDate'], 'reportedDate'),
+      reportedOdometerKm: _requireInt(data, 'reportedOdometerKm'),
+      notes: _optionalString(data, 'notes'),
+      resolvedRecordId: _nullableString(data, 'resolvedRecordId'),
+      resolvedAt: fromNullableTimestamp(data['resolvedAt'], 'resolvedAt'),
+      createdAt: fromTimestamp(data['createdAt'], 'createdAt'),
+      updatedAt: fromTimestamp(data['updatedAt'], 'updatedAt'),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Workshop (`.../workshops/{workshopId}`)
+  // ---------------------------------------------------------------------------
+
+  static Map<String, dynamic> workshopToFirestore(Workshop workshop) {
+    return <String, dynamic>{
+      'name': workshop.name,
+      'district': workshop.district,
+      'address': workshop.address,
+      'phone': workshop.phone,
+      'whatsapp': workshop.whatsapp,
+      'specialties': List<String>.from(workshop.specialties),
+      'isFavorite': workshop.isFavorite,
+      'notes': workshop.notes,
+      'createdAt': toTimestamp(workshop.createdAt),
+      'updatedAt': toTimestamp(workshop.updatedAt),
+    };
+  }
+
+  static Workshop workshopFromFirestore(String id, Map<String, dynamic> data) {
+    final Object? rawSpecs = data['specialties'];
+    if (rawSpecs is! List<dynamic>) {
+      throw const FormatException(
+        'Campo "specialties" inválido o faltante (se esperaba lista).',
+      );
+    }
+    final List<String> specs = <String>[
+      for (int i = 0; i < rawSpecs.length; i++)
+        if (rawSpecs[i] is String)
+          rawSpecs[i] as String
+        else
+          throw FormatException(
+            'Elemento specialties[$i] inválido (se esperaba texto).',
+          ),
+    ];
+    return Workshop(
+      id: id,
+      name: _requireString(data, 'name'),
+      district: _optionalString(data, 'district'),
+      address: _optionalString(data, 'address'),
+      phone: _optionalString(data, 'phone'),
+      whatsapp: _optionalString(data, 'whatsapp'),
+      specialties: List<String>.unmodifiable(specs),
+      isFavorite: _requireBool(data, 'isFavorite'),
+      notes: _optionalString(data, 'notes'),
+      createdAt: fromTimestamp(data['createdAt'], 'createdAt'),
+      updatedAt: fromTimestamp(data['updatedAt'], 'updatedAt'),
     );
   }
 }
@@ -425,6 +670,22 @@ double _requireDouble(Map<String, dynamic> map, String key) {
   if (value is num) return value.toDouble();
   throw FormatException(
     'Campo "$key" inválido o faltante (se esperaba número).',
+  );
+}
+
+double _optionalDouble(Map<String, dynamic> map, String key, double fallback) {
+  final Object? value = map[key];
+  if (value == null) return fallback;
+  if (value is num) return value.toDouble();
+  throw FormatException('Campo "$key" inválido (se esperaba número).');
+}
+
+double? _nullableDouble(Map<String, dynamic> map, String key) {
+  final Object? value = map[key];
+  if (value == null) return null;
+  if (value is num) return value.toDouble();
+  throw FormatException(
+    'Campo "$key" inválido (se esperaba número o null).',
   );
 }
 

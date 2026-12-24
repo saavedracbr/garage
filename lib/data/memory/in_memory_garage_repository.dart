@@ -4,11 +4,15 @@ import 'package:garage/config/app_constants.dart';
 import 'package:garage/data/firestore/firestore_error_info.dart';
 import 'package:garage/data/workspace_ordering.dart';
 import 'package:garage/domain/models/backup_bundle.dart';
+import 'package:garage/domain/models/check_item.dart';
+import 'package:garage/domain/models/fuel_log.dart';
 import 'package:garage/domain/models/maintenance_plan_item.dart';
 import 'package:garage/domain/models/maintenance_record.dart';
 import 'package:garage/domain/models/odometer_log.dart';
+import 'package:garage/domain/models/spare_part_item.dart';
 import 'package:garage/domain/models/user_preferences.dart';
 import 'package:garage/domain/models/vehicle.dart';
+import 'package:garage/domain/models/workshop.dart';
 import 'package:garage/domain/repositories/garage_repository.dart';
 import 'package:garage/domain/templates/kia_rio_2012_glp_template.dart';
 import 'package:garage/domain/validators/domain_validators.dart';
@@ -493,6 +497,316 @@ class InMemoryGarageRepository implements GarageRepository {
   }
 
   @override
+  Future<void> updateOdometerLog({
+    required String uid,
+    required Vehicle updatedVehicle,
+    required OdometerLog updatedLog,
+  }) async {
+    final List<ValidationError> errors = <ValidationError>[];
+    if (!DomainValidators.isValidUid(uid)) {
+      errors.add(
+        const ValidationError(
+          field: 'uid',
+          message: 'El identificador de usuario (uid) es inválido.',
+          code: 'invalid_id',
+        ),
+      );
+    }
+    errors.addAll(DomainValidators.validateVehicle(updatedVehicle).errors);
+    errors.addAll(DomainValidators.validateOdometerLog(updatedLog).errors);
+    if (errors.isNotEmpty) {
+      throw GarageValidationException(errors, context: 'updateOdometerLog');
+    }
+
+    final _WorkspaceData? workspace = _workspaces[uid];
+    final OdometerLog? existing =
+        workspace?.odometerLogsByVehicle[updatedVehicle.id]?[updatedLog.id];
+    if (workspace == null || existing == null) {
+      throw GarageValidationException.single(
+        const ValidationError(
+          field: 'updatedLog.id',
+          message: 'No se encontró la lectura de odómetro a editar.',
+          code: 'not_found',
+        ),
+        context: 'updateOdometerLog',
+      );
+    }
+    if (existing.source != updatedLog.source) {
+      throw GarageValidationException.single(
+        const ValidationError(
+          field: 'updatedLog.source',
+          message: 'El origen de la lectura de odómetro no puede cambiar.',
+          code: 'immutable_field',
+        ),
+        context: 'updateOdometerLog',
+      );
+    }
+
+    final OdometerLog preserved = updatedLog.copyWith(
+      createdAt: existing.createdAt,
+    );
+    workspace.vehicles[updatedVehicle.id] = updatedVehicle;
+    workspace.odometerLogsFor(updatedVehicle.id)[preserved.id] = preserved;
+    _notify(uid);
+  }
+
+  @override
+  Future<void> deleteOdometerLog({
+    required String uid,
+    required Vehicle updatedVehicle,
+    required String logId,
+  }) async {
+    _validateUid(uid, context: 'deleteOdometerLog');
+    _validateDocId(logId, field: 'logId', context: 'deleteOdometerLog');
+    _throwIfInvalid(
+      DomainValidators.validateVehicle(updatedVehicle),
+      context: 'deleteOdometerLog',
+    );
+    final _WorkspaceData? workspace = _workspaces[uid];
+    if (workspace == null) return;
+    workspace.odometerLogsByVehicle[updatedVehicle.id]?.remove(logId);
+    workspace.vehicles[updatedVehicle.id] = updatedVehicle;
+    _notify(uid);
+  }
+
+  @override
+  Future<void> upsertPlanItemsBatch(
+    String uid,
+    String vehicleId,
+    List<MaintenancePlanItem> items,
+  ) async {
+    final List<ValidationError> errors = <ValidationError>[];
+    if (!DomainValidators.isValidUid(uid)) {
+      errors.add(
+        const ValidationError(
+          field: 'uid',
+          message: 'El identificador de usuario (uid) es inválido.',
+          code: 'invalid_id',
+        ),
+      );
+    }
+    if (!DomainValidators.isValidDocId(vehicleId)) {
+      errors.add(
+        const ValidationError(
+          field: 'vehicleId',
+          message: 'El identificador de vehículo es inválido.',
+          code: 'invalid_id',
+        ),
+      );
+    }
+    _validatePlanItemList(items, errors, fieldPrefix: 'items');
+    if (errors.isNotEmpty) {
+      throw GarageValidationException(errors, context: 'upsertPlanItemsBatch');
+    }
+
+    final _WorkspaceData workspace = _workspaces.putIfAbsent(
+      uid,
+      () => _WorkspaceData(
+        preferences: UserPreferences.defaults(uid: uid, now: _clock()),
+      ),
+    );
+    final Map<String, MaintenancePlanItem> map = workspace.planItemsFor(
+      vehicleId,
+    );
+    for (final MaintenancePlanItem item in items) {
+      map[item.id] = item;
+    }
+    _notify(uid);
+  }
+
+  @override
+  Future<void> saveFuelLogAtomic({
+    required String uid,
+    required String vehicleId,
+    required FuelLog log,
+    Vehicle? updatedVehicle,
+    OdometerLog? newOdometerLog,
+  }) async {
+    final List<ValidationError> errors = <ValidationError>[];
+    if (!DomainValidators.isValidUid(uid)) {
+      errors.add(
+        const ValidationError(
+          field: 'uid',
+          message: 'El identificador de usuario (uid) es inválido.',
+          code: 'invalid_id',
+        ),
+      );
+    }
+    if (!DomainValidators.isValidDocId(vehicleId)) {
+      errors.add(
+        const ValidationError(
+          field: 'vehicleId',
+          message: 'El identificador de vehículo es inválido.',
+          code: 'invalid_id',
+        ),
+      );
+    }
+    errors.addAll(DomainValidators.validateFuelLog(log).errors);
+    if (updatedVehicle != null) {
+      errors.addAll(DomainValidators.validateVehicle(updatedVehicle).errors);
+    }
+    if (newOdometerLog != null) {
+      errors.addAll(DomainValidators.validateOdometerLog(newOdometerLog).errors);
+    }
+    if (errors.isNotEmpty) {
+      throw GarageValidationException(errors, context: 'saveFuelLogAtomic');
+    }
+
+    final _WorkspaceData workspace = _workspaces.putIfAbsent(
+      uid,
+      () => _WorkspaceData(
+        preferences: UserPreferences.defaults(uid: uid, now: _clock()),
+      ),
+    );
+    workspace.fuelLogsFor(vehicleId)[log.id] = log;
+    if (updatedVehicle != null) {
+      workspace.vehicles[vehicleId] = updatedVehicle;
+    }
+    if (newOdometerLog != null) {
+      workspace.odometerLogsFor(vehicleId)[newOdometerLog.id] = newOdometerLog;
+    }
+    _notify(uid);
+  }
+
+  @override
+  Future<void> deleteFuelLog({
+    required String uid,
+    required String vehicleId,
+    required String fuelLogId,
+  }) async {
+    _validateUid(uid, context: 'deleteFuelLog');
+    _validateDocId(vehicleId, field: 'vehicleId', context: 'deleteFuelLog');
+    _validateDocId(fuelLogId, field: 'fuelLogId', context: 'deleteFuelLog');
+    final _WorkspaceData? workspace = _workspaces[uid];
+    if (workspace == null) return;
+    if (workspace.fuelLogsByVehicle[vehicleId]?.remove(fuelLogId) != null) {
+      _notify(uid);
+    }
+  }
+
+  @override
+  Future<void> upsertPartCatalogItem(
+    String uid,
+    String vehicleId,
+    SparePartItem item,
+  ) async {
+    _validateUid(uid, context: 'upsertPartCatalogItem');
+    _validateDocId(
+      vehicleId,
+      field: 'vehicleId',
+      context: 'upsertPartCatalogItem',
+    );
+    _throwIfInvalid(
+      DomainValidators.validateSparePartItem(item),
+      context: 'upsertPartCatalogItem',
+    );
+    final _WorkspaceData workspace = _workspaces.putIfAbsent(
+      uid,
+      () => _WorkspaceData(
+        preferences: UserPreferences.defaults(uid: uid, now: _clock()),
+      ),
+    );
+    workspace.partsFor(vehicleId)[item.id] = item;
+    _notify(uid);
+  }
+
+  @override
+  Future<void> deletePartCatalogItem(
+    String uid,
+    String vehicleId,
+    String partId,
+  ) async {
+    _validateUid(uid, context: 'deletePartCatalogItem');
+    _validateDocId(
+      vehicleId,
+      field: 'vehicleId',
+      context: 'deletePartCatalogItem',
+    );
+    _validateDocId(partId, field: 'partId', context: 'deletePartCatalogItem');
+    final _WorkspaceData? workspace = _workspaces[uid];
+    if (workspace == null) return;
+    if (workspace.partsByVehicle[vehicleId]?.remove(partId) != null) {
+      _notify(uid);
+    }
+  }
+
+  @override
+  Future<void> upsertCheckItem(
+    String uid,
+    String vehicleId,
+    CheckItem item,
+  ) async {
+    _validateUid(uid, context: 'upsertCheckItem');
+    _validateDocId(vehicleId, field: 'vehicleId', context: 'upsertCheckItem');
+    _throwIfInvalid(
+      DomainValidators.validateCheckItem(item),
+      context: 'upsertCheckItem',
+    );
+    final _WorkspaceData workspace = _workspaces.putIfAbsent(
+      uid,
+      () => _WorkspaceData(
+        preferences: UserPreferences.defaults(uid: uid, now: _clock()),
+      ),
+    );
+    workspace.checkItemsFor(vehicleId)[item.id] = item;
+    _notify(uid);
+  }
+
+  @override
+  Future<void> deleteCheckItem(
+    String uid,
+    String vehicleId,
+    String checkId,
+  ) async {
+    _validateUid(uid, context: 'deleteCheckItem');
+    _validateDocId(vehicleId, field: 'vehicleId', context: 'deleteCheckItem');
+    _validateDocId(checkId, field: 'checkId', context: 'deleteCheckItem');
+    final _WorkspaceData? workspace = _workspaces[uid];
+    if (workspace == null) return;
+    if (workspace.checkItemsByVehicle[vehicleId]?.remove(checkId) != null) {
+      _notify(uid);
+    }
+  }
+
+  @override
+  Future<void> upsertWorkshop(
+    String uid,
+    String vehicleId,
+    Workshop workshop,
+  ) async {
+    _validateUid(uid, context: 'upsertWorkshop');
+    _validateDocId(vehicleId, field: 'vehicleId', context: 'upsertWorkshop');
+    _throwIfInvalid(
+      DomainValidators.validateWorkshop(workshop),
+      context: 'upsertWorkshop',
+    );
+    final _WorkspaceData workspace = _workspaces.putIfAbsent(
+      uid,
+      () => _WorkspaceData(
+        preferences: UserPreferences.defaults(uid: uid, now: _clock()),
+      ),
+    );
+    workspace.workshopsFor(vehicleId)[workshop.id] = workshop;
+    _notify(uid);
+  }
+
+  @override
+  Future<void> deleteWorkshop(
+    String uid,
+    String vehicleId,
+    String workshopId,
+  ) async {
+    _validateUid(uid, context: 'deleteWorkshop');
+    _validateDocId(vehicleId, field: 'vehicleId', context: 'deleteWorkshop');
+    _validateDocId(workshopId, field: 'workshopId', context: 'deleteWorkshop');
+    final _WorkspaceData? workspace = _workspaces[uid];
+    if (workspace == null) return;
+    if (workspace.workshopsByVehicle[vehicleId]?.remove(workshopId) != null) {
+      _notify(uid);
+    }
+  }
+
+  @override
   Future<void> restoreBackup({
     required String uid,
     required BackupBundle bundle,
@@ -535,6 +849,26 @@ class InMemoryGarageRepository implements GarageRepository {
     for (final OdometerLog log in bundle.odometerLogs) {
       logMap[log.id] = log;
     }
+    final Map<String, FuelLog> fuelMap = replacement.fuelLogsFor(vehicleId);
+    for (final FuelLog log in bundle.fuelLogs) {
+      fuelMap[log.id] = log;
+    }
+    final Map<String, SparePartItem> partMap = replacement.partsFor(vehicleId);
+    for (final SparePartItem part in bundle.partCatalog) {
+      partMap[part.id] = part;
+    }
+    final Map<String, CheckItem> checkMap = replacement.checkItemsFor(
+      vehicleId,
+    );
+    for (final CheckItem check in bundle.checkItems) {
+      checkMap[check.id] = check;
+    }
+    final Map<String, Workshop> workshopMap = replacement.workshopsFor(
+      vehicleId,
+    );
+    for (final Workshop shop in bundle.workshops) {
+      workshopMap[shop.id] = shop;
+    }
 
     _workspaces[uid] = replacement;
     _notify(uid);
@@ -571,6 +905,21 @@ class InMemoryGarageRepository implements GarageRepository {
       odometerLogs: WorkspaceOrdering.sortOdometerLogs(
         data.odometerLogsByVehicle[activeVehicle.id]?.values ??
             const <OdometerLog>[],
+      ),
+      fuelLogs: WorkspaceOrdering.sortFuelLogs(
+        data.fuelLogsByVehicle[activeVehicle.id]?.values ?? const <FuelLog>[],
+      ),
+      customParts: WorkspaceOrdering.sortParts(
+        data.partsByVehicle[activeVehicle.id]?.values ??
+            const <SparePartItem>[],
+      ),
+      checkItems: WorkspaceOrdering.sortCheckItems(
+        data.checkItemsByVehicle[activeVehicle.id]?.values ??
+            const <CheckItem>[],
+      ),
+      workshops: WorkspaceOrdering.sortWorkshops(
+        data.workshopsByVehicle[activeVehicle.id]?.values ??
+            const <Workshop>[],
       ),
     );
   }
@@ -683,6 +1032,14 @@ class _WorkspaceData {
       <String, Map<String, MaintenanceRecord>>{};
   final Map<String, Map<String, OdometerLog>> odometerLogsByVehicle =
       <String, Map<String, OdometerLog>>{};
+  final Map<String, Map<String, FuelLog>> fuelLogsByVehicle =
+      <String, Map<String, FuelLog>>{};
+  final Map<String, Map<String, SparePartItem>> partsByVehicle =
+      <String, Map<String, SparePartItem>>{};
+  final Map<String, Map<String, CheckItem>> checkItemsByVehicle =
+      <String, Map<String, CheckItem>>{};
+  final Map<String, Map<String, Workshop>> workshopsByVehicle =
+      <String, Map<String, Workshop>>{};
 
   _WorkspaceData({required this.preferences});
 
@@ -709,6 +1066,22 @@ class _WorkspaceData {
       for (final OdometerLog log in snapshot.odometerLogs) {
         logMap[log.id] = log;
       }
+      final Map<String, FuelLog> fuelMap = data.fuelLogsFor(vehicle.id);
+      for (final FuelLog log in snapshot.fuelLogs) {
+        fuelMap[log.id] = log;
+      }
+      final Map<String, SparePartItem> partMap = data.partsFor(vehicle.id);
+      for (final SparePartItem part in snapshot.customParts) {
+        partMap[part.id] = part;
+      }
+      final Map<String, CheckItem> checkMap = data.checkItemsFor(vehicle.id);
+      for (final CheckItem check in snapshot.checkItems) {
+        checkMap[check.id] = check;
+      }
+      final Map<String, Workshop> shopMap = data.workshopsFor(vehicle.id);
+      for (final Workshop shop in snapshot.workshops) {
+        shopMap[shop.id] = shop;
+      }
     }
     return data;
   }
@@ -730,4 +1103,16 @@ class _WorkspaceData {
         vehicleId,
         () => <String, OdometerLog>{},
       );
+
+  Map<String, FuelLog> fuelLogsFor(String vehicleId) =>
+      fuelLogsByVehicle.putIfAbsent(vehicleId, () => <String, FuelLog>{});
+
+  Map<String, SparePartItem> partsFor(String vehicleId) =>
+      partsByVehicle.putIfAbsent(vehicleId, () => <String, SparePartItem>{});
+
+  Map<String, CheckItem> checkItemsFor(String vehicleId) =>
+      checkItemsByVehicle.putIfAbsent(vehicleId, () => <String, CheckItem>{});
+
+  Map<String, Workshop> workshopsFor(String vehicleId) =>
+      workshopsByVehicle.putIfAbsent(vehicleId, () => <String, Workshop>{});
 }

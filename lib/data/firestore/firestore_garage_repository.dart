@@ -9,11 +9,15 @@ import 'package:garage/data/firestore/firestore_error_info.dart';
 import 'package:garage/data/firestore/firestore_mappers.dart';
 import 'package:garage/data/workspace_ordering.dart';
 import 'package:garage/domain/models/backup_bundle.dart';
+import 'package:garage/domain/models/check_item.dart';
+import 'package:garage/domain/models/fuel_log.dart';
 import 'package:garage/domain/models/maintenance_plan_item.dart';
 import 'package:garage/domain/models/maintenance_record.dart';
 import 'package:garage/domain/models/odometer_log.dart';
+import 'package:garage/domain/models/spare_part_item.dart';
 import 'package:garage/domain/models/user_preferences.dart';
 import 'package:garage/domain/models/vehicle.dart';
+import 'package:garage/domain/models/workshop.dart';
 import 'package:garage/domain/repositories/garage_repository.dart';
 import 'package:garage/domain/validators/domain_validators.dart';
 
@@ -97,6 +101,10 @@ class FirestoreGarageRepository implements GarageRepository {
     StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? planSub;
     StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? recordsSub;
     StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? odometerSub;
+    StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? fuelSub;
+    StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? partsSub;
+    StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? checkItemsSub;
+    StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? workshopsSub;
 
     bool isCancelled = false;
     bool hasPrefs = false;
@@ -107,9 +115,17 @@ class FirestoreGarageRepository implements GarageRepository {
     bool hasPlan = false;
     bool hasRecords = false;
     bool hasOdometerLogs = false;
+    bool hasFuelLogs = false;
+    bool hasParts = false;
+    bool hasCheckItems = false;
+    bool hasWorkshops = false;
     List<MaintenancePlanItem> latestPlan = const <MaintenancePlanItem>[];
     List<MaintenanceRecord> latestRecords = const <MaintenanceRecord>[];
     List<OdometerLog> latestOdometerLogs = const <OdometerLog>[];
+    List<FuelLog> latestFuelLogs = const <FuelLog>[];
+    List<SparePartItem> latestParts = const <SparePartItem>[];
+    List<CheckItem> latestCheckItems = const <CheckItem>[];
+    List<Workshop> latestWorkshops = const <Workshop>[];
 
     void reportStreamError(
       Object error,
@@ -143,7 +159,14 @@ class FirestoreGarageRepository implements GarageRepository {
       if (isCancelled || controller.isClosed) return;
       if (!hasPrefs || !hasVehicles) return;
       final Vehicle? vehicle = activeVehicle;
-      if (vehicle != null && (!hasPlan || !hasRecords || !hasOdometerLogs)) {
+      if (vehicle != null &&
+          (!hasPlan ||
+              !hasRecords ||
+              !hasOdometerLogs ||
+              !hasFuelLogs ||
+              !hasParts ||
+              !hasCheckItems ||
+              !hasWorkshops)) {
         return;
       }
 
@@ -169,6 +192,10 @@ class FirestoreGarageRepository implements GarageRepository {
             odometerLogs: WorkspaceOrdering.sortOdometerLogs(
               latestOdometerLogs,
             ),
+            fuelLogs: WorkspaceOrdering.sortFuelLogs(latestFuelLogs),
+            customParts: WorkspaceOrdering.sortParts(latestParts),
+            checkItems: WorkspaceOrdering.sortCheckItems(latestCheckItems),
+            workshops: WorkspaceOrdering.sortWorkshops(latestWorkshops),
           ),
         );
       }
@@ -179,27 +206,51 @@ class FirestoreGarageRepository implements GarageRepository {
       if (planSub != null) cancellations.add(planSub!.cancel());
       if (recordsSub != null) cancellations.add(recordsSub!.cancel());
       if (odometerSub != null) cancellations.add(odometerSub!.cancel());
+      if (fuelSub != null) cancellations.add(fuelSub!.cancel());
+      if (partsSub != null) cancellations.add(partsSub!.cancel());
+      if (checkItemsSub != null) cancellations.add(checkItemsSub!.cancel());
+      if (workshopsSub != null) cancellations.add(workshopsSub!.cancel());
       planSub = null;
       recordsSub = null;
       odometerSub = null;
+      fuelSub = null;
+      partsSub = null;
+      checkItemsSub = null;
+      workshopsSub = null;
       if (cancellations.isNotEmpty) {
         await Future.wait(cancellations);
       }
     }
 
-    void bindSubcollections(String vehicleId) {
-      unawaited(cancelSubcollections());
-      subscribedVehicleId = vehicleId;
+    void resetSubcollectionState() {
       hasPlan = false;
       hasRecords = false;
       hasOdometerLogs = false;
+      hasFuelLogs = false;
+      hasParts = false;
+      hasCheckItems = false;
+      hasWorkshops = false;
       latestPlan = const <MaintenancePlanItem>[];
       latestRecords = const <MaintenanceRecord>[];
       latestOdometerLogs = const <OdometerLog>[];
+      latestFuelLogs = const <FuelLog>[];
+      latestParts = const <SparePartItem>[];
+      latestCheckItems = const <CheckItem>[];
+      latestWorkshops = const <Workshop>[];
+    }
+
+    void bindSubcollections(String vehicleId) {
+      unawaited(cancelSubcollections());
+      subscribedVehicleId = vehicleId;
+      resetSubcollectionState();
 
       final String planPath = _planCollectionPath(uid, vehicleId);
       final String recordsPath = _recordsCollectionPath(uid, vehicleId);
       final String odometerPath = _odometerCollectionPath(uid, vehicleId);
+      final String fuelPath = _fuelCollectionPath(uid, vehicleId);
+      final String partsPath = _partsCollectionPath(uid, vehicleId);
+      final String checkItemsPath = _checkItemsCollectionPath(uid, vehicleId);
+      final String workshopsPath = _workshopsCollectionPath(uid, vehicleId);
 
       try {
         planSub = _planCol(uid, vehicleId).snapshots().listen(
@@ -301,6 +352,136 @@ class FirestoreGarageRepository implements GarageRepository {
             );
           },
         );
+
+        fuelSub = _fuelCol(uid, vehicleId).snapshots().listen(
+          (QuerySnapshot<Map<String, dynamic>> snapshot) {
+            if (isCancelled || subscribedVehicleId != vehicleId) return;
+            try {
+              latestFuelLogs = snapshot.docs
+                  .map(
+                    (QueryDocumentSnapshot<Map<String, dynamic>> doc) =>
+                        FirestoreMappers.fuelLogFromFirestore(
+                          doc.id,
+                          doc.data(),
+                        ),
+                  )
+                  .toList(growable: false);
+              hasFuelLogs = true;
+              emitIfReady();
+            } catch (e, st) {
+              reportStreamError(e, st, FirestoreOperationType.list, fuelPath);
+            }
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (isCancelled || subscribedVehicleId != vehicleId) return;
+            reportStreamError(
+              error,
+              stackTrace,
+              FirestoreOperationType.list,
+              fuelPath,
+            );
+          },
+        );
+
+        partsSub = _partsCol(uid, vehicleId).snapshots().listen(
+          (QuerySnapshot<Map<String, dynamic>> snapshot) {
+            if (isCancelled || subscribedVehicleId != vehicleId) return;
+            try {
+              latestParts = snapshot.docs
+                  .map(
+                    (QueryDocumentSnapshot<Map<String, dynamic>> doc) =>
+                        FirestoreMappers.sparePartFromFirestore(
+                          doc.id,
+                          doc.data(),
+                        ),
+                  )
+                  .toList(growable: false);
+              hasParts = true;
+              emitIfReady();
+            } catch (e, st) {
+              reportStreamError(e, st, FirestoreOperationType.list, partsPath);
+            }
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (isCancelled || subscribedVehicleId != vehicleId) return;
+            reportStreamError(
+              error,
+              stackTrace,
+              FirestoreOperationType.list,
+              partsPath,
+            );
+          },
+        );
+
+        checkItemsSub = _checkItemsCol(uid, vehicleId).snapshots().listen(
+          (QuerySnapshot<Map<String, dynamic>> snapshot) {
+            if (isCancelled || subscribedVehicleId != vehicleId) return;
+            try {
+              latestCheckItems = snapshot.docs
+                  .map(
+                    (QueryDocumentSnapshot<Map<String, dynamic>> doc) =>
+                        FirestoreMappers.checkItemFromFirestore(
+                          doc.id,
+                          doc.data(),
+                        ),
+                  )
+                  .toList(growable: false);
+              hasCheckItems = true;
+              emitIfReady();
+            } catch (e, st) {
+              reportStreamError(
+                e,
+                st,
+                FirestoreOperationType.list,
+                checkItemsPath,
+              );
+            }
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (isCancelled || subscribedVehicleId != vehicleId) return;
+            reportStreamError(
+              error,
+              stackTrace,
+              FirestoreOperationType.list,
+              checkItemsPath,
+            );
+          },
+        );
+
+        workshopsSub = _workshopsCol(uid, vehicleId).snapshots().listen(
+          (QuerySnapshot<Map<String, dynamic>> snapshot) {
+            if (isCancelled || subscribedVehicleId != vehicleId) return;
+            try {
+              latestWorkshops = snapshot.docs
+                  .map(
+                    (QueryDocumentSnapshot<Map<String, dynamic>> doc) =>
+                        FirestoreMappers.workshopFromFirestore(
+                          doc.id,
+                          doc.data(),
+                        ),
+                  )
+                  .toList(growable: false);
+              hasWorkshops = true;
+              emitIfReady();
+            } catch (e, st) {
+              reportStreamError(
+                e,
+                st,
+                FirestoreOperationType.list,
+                workshopsPath,
+              );
+            }
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (isCancelled || subscribedVehicleId != vehicleId) return;
+            reportStreamError(
+              error,
+              stackTrace,
+              FirestoreOperationType.list,
+              workshopsPath,
+            );
+          },
+        );
       } catch (e, st) {
         reportStreamError(
           e,
@@ -363,12 +544,7 @@ class FirestoreGarageRepository implements GarageRepository {
                 if (selected == null) {
                   if (subscribedVehicleId != null) {
                     subscribedVehicleId = null;
-                    hasPlan = false;
-                    hasRecords = false;
-                    hasOdometerLogs = false;
-                    latestPlan = const <MaintenancePlanItem>[];
-                    latestRecords = const <MaintenanceRecord>[];
-                    latestOdometerLogs = const <OdometerLog>[];
+                    resetSubcollectionState();
                     unawaited(cancelSubcollections());
                   }
                   emitIfReady();
@@ -404,14 +580,9 @@ class FirestoreGarageRepository implements GarageRepository {
         final List<Future<void>> cancellations = <Future<void>>[];
         if (prefsSub != null) cancellations.add(prefsSub!.cancel());
         if (vehiclesSub != null) cancellations.add(vehiclesSub!.cancel());
-        if (planSub != null) cancellations.add(planSub!.cancel());
-        if (recordsSub != null) cancellations.add(recordsSub!.cancel());
-        if (odometerSub != null) cancellations.add(odometerSub!.cancel());
         prefsSub = null;
         vehiclesSub = null;
-        planSub = null;
-        recordsSub = null;
-        odometerSub = null;
+        await cancelSubcollections();
         if (cancellations.isNotEmpty) {
           await Future.wait(cancellations);
         }
@@ -469,28 +640,48 @@ class FirestoreGarageRepository implements GarageRepository {
     }
 
     final String vehicleId = activeVehicle.id;
-    final (
-      QuerySnapshot<Map<String, dynamic>> planSnap,
-      QuerySnapshot<Map<String, dynamic>> recordsSnap,
-      QuerySnapshot<Map<String, dynamic>> odometerSnap,
-    ) = await _fetchVehicleSubcollections(uid, vehicleId);
+    final subSnaps = await _fetchVehicleSubcollections(uid, vehicleId);
 
     final List<MaintenancePlanItem> planItems = WorkspaceOrdering.sortPlanItems(
-      planSnap.docs.map(
+      subSnaps.plan.docs.map(
         (QueryDocumentSnapshot<Map<String, dynamic>> doc) =>
             FirestoreMappers.planItemFromFirestore(doc.id, doc.data()),
       ),
     );
     final List<MaintenanceRecord> records = WorkspaceOrdering.sortRecords(
-      recordsSnap.docs.map(
+      subSnaps.records.docs.map(
         (QueryDocumentSnapshot<Map<String, dynamic>> doc) =>
             FirestoreMappers.recordFromFirestore(doc.id, doc.data()),
       ),
     );
     final List<OdometerLog> odometerLogs = WorkspaceOrdering.sortOdometerLogs(
-      odometerSnap.docs.map(
+      subSnaps.odometer.docs.map(
         (QueryDocumentSnapshot<Map<String, dynamic>> doc) =>
             FirestoreMappers.odometerLogFromFirestore(doc.id, doc.data()),
+      ),
+    );
+    final List<FuelLog> fuelLogs = WorkspaceOrdering.sortFuelLogs(
+      subSnaps.fuel.docs.map(
+        (QueryDocumentSnapshot<Map<String, dynamic>> doc) =>
+            FirestoreMappers.fuelLogFromFirestore(doc.id, doc.data()),
+      ),
+    );
+    final List<SparePartItem> customParts = WorkspaceOrdering.sortParts(
+      subSnaps.parts.docs.map(
+        (QueryDocumentSnapshot<Map<String, dynamic>> doc) =>
+            FirestoreMappers.sparePartFromFirestore(doc.id, doc.data()),
+      ),
+    );
+    final List<CheckItem> checkItems = WorkspaceOrdering.sortCheckItems(
+      subSnaps.checkItems.docs.map(
+        (QueryDocumentSnapshot<Map<String, dynamic>> doc) =>
+            FirestoreMappers.checkItemFromFirestore(doc.id, doc.data()),
+      ),
+    );
+    final List<Workshop> workshops = WorkspaceOrdering.sortWorkshops(
+      subSnaps.workshops.docs.map(
+        (QueryDocumentSnapshot<Map<String, dynamic>> doc) =>
+            FirestoreMappers.workshopFromFirestore(doc.id, doc.data()),
       ),
     );
 
@@ -500,6 +691,10 @@ class FirestoreGarageRepository implements GarageRepository {
       planItems: planItems,
       records: records,
       odometerLogs: odometerLogs,
+      fuelLogs: fuelLogs,
+      customParts: customParts,
+      checkItems: checkItems,
+      workshops: workshops,
     );
   }
 
@@ -920,6 +1115,354 @@ class FirestoreGarageRepository implements GarageRepository {
   }
 
   @override
+  Future<void> updateOdometerLog({
+    required String uid,
+    required Vehicle updatedVehicle,
+    required OdometerLog updatedLog,
+  }) async {
+    final List<ValidationError> errors = <ValidationError>[];
+    if (!DomainValidators.isValidUid(uid)) {
+      errors.add(
+        const ValidationError(
+          field: 'uid',
+          message: 'El identificador de usuario (uid) es inválido.',
+          code: 'invalid_id',
+        ),
+      );
+    }
+    errors.addAll(DomainValidators.validateVehicle(updatedVehicle).errors);
+    errors.addAll(DomainValidators.validateOdometerLog(updatedLog).errors);
+    if (errors.isNotEmpty) {
+      throw GarageValidationException(errors, context: 'updateOdometerLog');
+    }
+
+    final String logPath =
+        '${_odometerCollectionPath(uid, updatedVehicle.id)}/${updatedLog.id}';
+    await _guardOp(
+      operationType: FirestoreOperationType.update,
+      path: logPath,
+      action: () {
+        final WriteBatch batch = _firestore.batch();
+        batch.set(
+          _vehicleDoc(uid, updatedVehicle.id),
+          FirestoreMappers.vehicleToFirestore(updatedVehicle),
+        );
+        batch.set(
+          _odometerCol(uid, updatedVehicle.id).doc(updatedLog.id),
+          FirestoreMappers.odometerLogToFirestore(updatedLog),
+        );
+        return batch.commit();
+      },
+    );
+  }
+
+  @override
+  Future<void> deleteOdometerLog({
+    required String uid,
+    required Vehicle updatedVehicle,
+    required String logId,
+  }) async {
+    _validateUid(uid, context: 'deleteOdometerLog');
+    _validateDocId(logId, field: 'logId', context: 'deleteOdometerLog');
+    _throwIfInvalid(
+      DomainValidators.validateVehicle(updatedVehicle),
+      context: 'deleteOdometerLog',
+    );
+    final String logPath =
+        '${_odometerCollectionPath(uid, updatedVehicle.id)}/$logId';
+    await _guardOp(
+      operationType: FirestoreOperationType.delete,
+      path: logPath,
+      action: () {
+        final WriteBatch batch = _firestore.batch();
+        batch.delete(_odometerCol(uid, updatedVehicle.id).doc(logId));
+        batch.set(
+          _vehicleDoc(uid, updatedVehicle.id),
+          FirestoreMappers.vehicleToFirestore(updatedVehicle),
+        );
+        return batch.commit();
+      },
+    );
+  }
+
+  @override
+  Future<void> upsertPlanItemsBatch(
+    String uid,
+    String vehicleId,
+    List<MaintenancePlanItem> items,
+  ) async {
+    final List<ValidationError> errors = <ValidationError>[];
+    if (!DomainValidators.isValidUid(uid)) {
+      errors.add(
+        const ValidationError(
+          field: 'uid',
+          message: 'El identificador de usuario (uid) es inválido.',
+          code: 'invalid_id',
+        ),
+      );
+    }
+    if (!DomainValidators.isValidDocId(vehicleId)) {
+      errors.add(
+        const ValidationError(
+          field: 'vehicleId',
+          message: 'El identificador de vehículo es inválido.',
+          code: 'invalid_id',
+        ),
+      );
+    }
+    _validatePlanItemList(items, errors, fieldPrefix: 'items');
+    if (errors.isNotEmpty) {
+      throw GarageValidationException(errors, context: 'upsertPlanItemsBatch');
+    }
+    if (items.isEmpty) return;
+
+    final List<
+      ({
+        DocumentReference<Map<String, dynamic>> ref,
+        Map<String, dynamic> data,
+      })
+    >
+    writes =
+        <
+          ({
+            DocumentReference<Map<String, dynamic>> ref,
+            Map<String, dynamic> data,
+          })
+        >[
+          for (final MaintenancePlanItem item in items)
+            (
+              ref: _planCol(uid, vehicleId).doc(item.id),
+              data: FirestoreMappers.planItemToFirestore(item),
+            ),
+        ];
+    await _commitSetChunks(
+      writes,
+      fallbackPath: _planCollectionPath(uid, vehicleId),
+    );
+  }
+
+  @override
+  Future<void> saveFuelLogAtomic({
+    required String uid,
+    required String vehicleId,
+    required FuelLog log,
+    Vehicle? updatedVehicle,
+    OdometerLog? newOdometerLog,
+  }) async {
+    final List<ValidationError> errors = <ValidationError>[];
+    if (!DomainValidators.isValidUid(uid)) {
+      errors.add(
+        const ValidationError(
+          field: 'uid',
+          message: 'El identificador de usuario (uid) es inválido.',
+          code: 'invalid_id',
+        ),
+      );
+    }
+    if (!DomainValidators.isValidDocId(vehicleId)) {
+      errors.add(
+        const ValidationError(
+          field: 'vehicleId',
+          message: 'El identificador de vehículo es inválido.',
+          code: 'invalid_id',
+        ),
+      );
+    }
+    errors.addAll(DomainValidators.validateFuelLog(log).errors);
+    if (updatedVehicle != null) {
+      errors.addAll(DomainValidators.validateVehicle(updatedVehicle).errors);
+      if (updatedVehicle.id != vehicleId) {
+        errors.add(
+          const ValidationError(
+            field: 'updatedVehicle.id',
+            message:
+                'El vehículo actualizado no coincide con el vehicleId indicado.',
+            code: 'invalid_id',
+          ),
+        );
+      }
+    }
+    if (newOdometerLog != null) {
+      errors.addAll(DomainValidators.validateOdometerLog(newOdometerLog).errors);
+    }
+    if (errors.isNotEmpty) {
+      throw GarageValidationException(errors, context: 'saveFuelLogAtomic');
+    }
+
+    final List<
+      ({
+        DocumentReference<Map<String, dynamic>> ref,
+        Map<String, dynamic> data,
+      })
+    >
+    writes =
+        <
+          ({
+            DocumentReference<Map<String, dynamic>> ref,
+            Map<String, dynamic> data,
+          })
+        >[
+          (
+            ref: _fuelCol(uid, vehicleId).doc(log.id),
+            data: FirestoreMappers.fuelLogToFirestore(log),
+          ),
+          if (updatedVehicle != null)
+            (
+              ref: _vehicleDoc(uid, vehicleId),
+              data: FirestoreMappers.vehicleToFirestore(updatedVehicle),
+            ),
+          if (newOdometerLog != null)
+            (
+              ref: _odometerCol(uid, vehicleId).doc(newOdometerLog.id),
+              data: FirestoreMappers.odometerLogToFirestore(newOdometerLog),
+            ),
+        ];
+
+    await _commitSetChunks(
+      writes,
+      fallbackPath: '${_fuelCollectionPath(uid, vehicleId)}/${log.id}',
+    );
+  }
+
+  @override
+  Future<void> deleteFuelLog({
+    required String uid,
+    required String vehicleId,
+    required String fuelLogId,
+  }) async {
+    _validateUid(uid, context: 'deleteFuelLog');
+    _validateDocId(vehicleId, field: 'vehicleId', context: 'deleteFuelLog');
+    _validateDocId(fuelLogId, field: 'fuelLogId', context: 'deleteFuelLog');
+    await _guardOp(
+      operationType: FirestoreOperationType.delete,
+      path: '${_fuelCollectionPath(uid, vehicleId)}/$fuelLogId',
+      action: () => _fuelCol(uid, vehicleId).doc(fuelLogId).delete(),
+    );
+  }
+
+  @override
+  Future<void> upsertPartCatalogItem(
+    String uid,
+    String vehicleId,
+    SparePartItem item,
+  ) async {
+    _validateUid(uid, context: 'upsertPartCatalogItem');
+    _validateDocId(
+      vehicleId,
+      field: 'vehicleId',
+      context: 'upsertPartCatalogItem',
+    );
+    _throwIfInvalid(
+      DomainValidators.validateSparePartItem(item),
+      context: 'upsertPartCatalogItem',
+    );
+    final Map<String, dynamic> payload = FirestoreMappers.sparePartToFirestore(
+      item,
+    );
+    await _guardOp(
+      operationType: FirestoreOperationType.write,
+      path: '${_partsCollectionPath(uid, vehicleId)}/${item.id}',
+      action: () => _partsCol(uid, vehicleId).doc(item.id).set(payload),
+    );
+  }
+
+  @override
+  Future<void> deletePartCatalogItem(
+    String uid,
+    String vehicleId,
+    String partId,
+  ) async {
+    _validateUid(uid, context: 'deletePartCatalogItem');
+    _validateDocId(
+      vehicleId,
+      field: 'vehicleId',
+      context: 'deletePartCatalogItem',
+    );
+    _validateDocId(partId, field: 'partId', context: 'deletePartCatalogItem');
+    await _guardOp(
+      operationType: FirestoreOperationType.delete,
+      path: '${_partsCollectionPath(uid, vehicleId)}/$partId',
+      action: () => _partsCol(uid, vehicleId).doc(partId).delete(),
+    );
+  }
+
+  @override
+  Future<void> upsertCheckItem(
+    String uid,
+    String vehicleId,
+    CheckItem item,
+  ) async {
+    _validateUid(uid, context: 'upsertCheckItem');
+    _validateDocId(vehicleId, field: 'vehicleId', context: 'upsertCheckItem');
+    _throwIfInvalid(
+      DomainValidators.validateCheckItem(item),
+      context: 'upsertCheckItem',
+    );
+    final Map<String, dynamic> payload = FirestoreMappers.checkItemToFirestore(
+      item,
+    );
+    await _guardOp(
+      operationType: FirestoreOperationType.write,
+      path: '${_checkItemsCollectionPath(uid, vehicleId)}/${item.id}',
+      action: () => _checkItemsCol(uid, vehicleId).doc(item.id).set(payload),
+    );
+  }
+
+  @override
+  Future<void> deleteCheckItem(
+    String uid,
+    String vehicleId,
+    String checkId,
+  ) async {
+    _validateUid(uid, context: 'deleteCheckItem');
+    _validateDocId(vehicleId, field: 'vehicleId', context: 'deleteCheckItem');
+    _validateDocId(checkId, field: 'checkId', context: 'deleteCheckItem');
+    await _guardOp(
+      operationType: FirestoreOperationType.delete,
+      path: '${_checkItemsCollectionPath(uid, vehicleId)}/$checkId',
+      action: () => _checkItemsCol(uid, vehicleId).doc(checkId).delete(),
+    );
+  }
+
+  @override
+  Future<void> upsertWorkshop(
+    String uid,
+    String vehicleId,
+    Workshop workshop,
+  ) async {
+    _validateUid(uid, context: 'upsertWorkshop');
+    _validateDocId(vehicleId, field: 'vehicleId', context: 'upsertWorkshop');
+    _throwIfInvalid(
+      DomainValidators.validateWorkshop(workshop),
+      context: 'upsertWorkshop',
+    );
+    final Map<String, dynamic> payload = FirestoreMappers.workshopToFirestore(
+      workshop,
+    );
+    await _guardOp(
+      operationType: FirestoreOperationType.write,
+      path: '${_workshopsCollectionPath(uid, vehicleId)}/${workshop.id}',
+      action: () => _workshopsCol(uid, vehicleId).doc(workshop.id).set(payload),
+    );
+  }
+
+  @override
+  Future<void> deleteWorkshop(
+    String uid,
+    String vehicleId,
+    String workshopId,
+  ) async {
+    _validateUid(uid, context: 'deleteWorkshop');
+    _validateDocId(vehicleId, field: 'vehicleId', context: 'deleteWorkshop');
+    _validateDocId(workshopId, field: 'workshopId', context: 'deleteWorkshop');
+    await _guardOp(
+      operationType: FirestoreOperationType.delete,
+      path: '${_workshopsCollectionPath(uid, vehicleId)}/$workshopId',
+      action: () => _workshopsCol(uid, vehicleId).doc(workshopId).delete(),
+    );
+  }
+
+  @override
   Future<void> restoreBackup({
     required String uid,
     required BackupBundle bundle,
@@ -944,8 +1487,6 @@ class FirestoreGarageRepository implements GarageRepository {
 
     // 1. Write/update `users/{uid}` FIRST (preserving live `createdAt` when
     //    present) BEFORE deleting any existing vehicles or subcollections.
-    //    If updating `users/{uid}` fails (e.g., `permission-denied` or an
-    //    offline/network error), existing garage data is never wiped.
     await _guardOp(
       operationType: FirestoreOperationType.write,
       path: _userDocPath(uid),
@@ -954,11 +1495,8 @@ class FirestoreGarageRepository implements GarageRepository {
       ),
     );
 
-    // 2. Collect all existing vehicles and their subcollections and delete
-    //    them in chunked batches (`<= maxBatchOperations`). This guarantees
-    //    restored odometerLogs are pure creates (compliant with
-    //    `allow update: if false;`), recreated docs never collide with
-    //    `isCreatedAtUnchanged()`, and stale vehicles/orphan docs are purged.
+    // 2. Collect all existing vehicles and all 7 subcollections and delete
+    //    them in chunked batches (`<= maxBatchOperations`).
     final QuerySnapshot<Map<String, dynamic>> existingVehiclesSnap =
         await _guardOp(
           operationType: FirestoreOperationType.list,
@@ -972,22 +1510,34 @@ class FirestoreGarageRepository implements GarageRepository {
     for (final QueryDocumentSnapshot<Map<String, dynamic>> vehicleDoc
         in existingVehiclesSnap.docs) {
       final String oldVehicleId = vehicleDoc.id;
-      final (
-        QuerySnapshot<Map<String, dynamic>> planSnap,
-        QuerySnapshot<Map<String, dynamic>> recordsSnap,
-        QuerySnapshot<Map<String, dynamic>> odometerSnap,
-      ) = await _fetchVehicleSubcollections(uid, oldVehicleId);
+      final subSnaps = await _fetchVehicleSubcollections(uid, oldVehicleId);
 
       for (final QueryDocumentSnapshot<Map<String, dynamic>> doc
-          in planSnap.docs) {
+          in subSnaps.plan.docs) {
         deleteRefs.add(doc.reference);
       }
       for (final QueryDocumentSnapshot<Map<String, dynamic>> doc
-          in recordsSnap.docs) {
+          in subSnaps.records.docs) {
         deleteRefs.add(doc.reference);
       }
       for (final QueryDocumentSnapshot<Map<String, dynamic>> doc
-          in odometerSnap.docs) {
+          in subSnaps.odometer.docs) {
+        deleteRefs.add(doc.reference);
+      }
+      for (final QueryDocumentSnapshot<Map<String, dynamic>> doc
+          in subSnaps.fuel.docs) {
+        deleteRefs.add(doc.reference);
+      }
+      for (final QueryDocumentSnapshot<Map<String, dynamic>> doc
+          in subSnaps.parts.docs) {
+        deleteRefs.add(doc.reference);
+      }
+      for (final QueryDocumentSnapshot<Map<String, dynamic>> doc
+          in subSnaps.checkItems.docs) {
+        deleteRefs.add(doc.reference);
+      }
+      for (final QueryDocumentSnapshot<Map<String, dynamic>> doc
+          in subSnaps.workshops.docs) {
         deleteRefs.add(doc.reference);
       }
       deleteRefs.add(vehicleDoc.reference);
@@ -1000,8 +1550,8 @@ class FirestoreGarageRepository implements GarageRepository {
       );
     }
 
-    // 3. Commit restored `vehicles/{vehicleId}` and child subcollections in
-    //    strict parent-before-child order in chunked batches (`<= maxBatchOperations`).
+    // 3. Commit restored `vehicles/{vehicleId}` and all 7 child subcollections
+    //    in strict parent-before-child order in chunked batches (`<= maxBatchOperations`).
     final String vehicleId = bundle.vehicle.id;
     final List<
       ({
@@ -1035,6 +1585,26 @@ class FirestoreGarageRepository implements GarageRepository {
               ref: _odometerCol(uid, vehicleId).doc(log.id),
               data: FirestoreMappers.odometerLogToFirestore(log),
             ),
+          for (final FuelLog log in bundle.fuelLogs)
+            (
+              ref: _fuelCol(uid, vehicleId).doc(log.id),
+              data: FirestoreMappers.fuelLogToFirestore(log),
+            ),
+          for (final SparePartItem part in bundle.partCatalog)
+            (
+              ref: _partsCol(uid, vehicleId).doc(part.id),
+              data: FirestoreMappers.sparePartToFirestore(part),
+            ),
+          for (final CheckItem check in bundle.checkItems)
+            (
+              ref: _checkItemsCol(uid, vehicleId).doc(check.id),
+              data: FirestoreMappers.checkItemToFirestore(check),
+            ),
+          for (final Workshop shop in bundle.workshops)
+            (
+              ref: _workshopsCol(uid, vehicleId).doc(shop.id),
+              data: FirestoreMappers.workshopToFirestore(shop),
+            ),
         ];
 
     await _commitSetChunks(
@@ -1063,6 +1633,18 @@ class FirestoreGarageRepository implements GarageRepository {
 
   String _odometerCollectionPath(String uid, String vehicleId) =>
       '${_vehicleDocPath(uid, vehicleId)}/${AppConstants.odometerLogsCollection}';
+
+  String _fuelCollectionPath(String uid, String vehicleId) =>
+      '${_vehicleDocPath(uid, vehicleId)}/${AppConstants.fuelLogsCollection}';
+
+  String _partsCollectionPath(String uid, String vehicleId) =>
+      '${_vehicleDocPath(uid, vehicleId)}/${AppConstants.partCatalogCollection}';
+
+  String _checkItemsCollectionPath(String uid, String vehicleId) =>
+      '${_vehicleDocPath(uid, vehicleId)}/${AppConstants.checkItemsCollection}';
+
+  String _workshopsCollectionPath(String uid, String vehicleId) =>
+      '${_vehicleDocPath(uid, vehicleId)}/${AppConstants.workshopsCollection}';
 
   DocumentReference<Map<String, dynamic>> _userDoc(String uid) =>
       _firestore.collection(AppConstants.usersCollection).doc(uid);
@@ -1099,6 +1681,32 @@ class FirestoreGarageRepository implements GarageRepository {
     vehicleId,
   ).collection(AppConstants.odometerLogsCollection);
 
+  CollectionReference<Map<String, dynamic>> _fuelCol(
+    String uid,
+    String vehicleId,
+  ) => _vehicleDoc(uid, vehicleId).collection(AppConstants.fuelLogsCollection);
+
+  CollectionReference<Map<String, dynamic>> _partsCol(
+    String uid,
+    String vehicleId,
+  ) => _vehicleDoc(
+    uid,
+    vehicleId,
+  ).collection(AppConstants.partCatalogCollection);
+
+  CollectionReference<Map<String, dynamic>> _checkItemsCol(
+    String uid,
+    String vehicleId,
+  ) => _vehicleDoc(
+    uid,
+    vehicleId,
+  ).collection(AppConstants.checkItemsCollection);
+
+  CollectionReference<Map<String, dynamic>> _workshopsCol(
+    String uid,
+    String vehicleId,
+  ) => _vehicleDoc(uid, vehicleId).collection(AppConstants.workshopsCollection);
+
   FirestoreAuthInfo _currentAuthInfo() {
     return _authInfoProvider?.call() ??
         const FirestoreAuthInfo.unauthenticated();
@@ -1123,16 +1731,20 @@ class FirestoreGarageRepository implements GarageRepository {
     }
   }
 
-  /// Fetches the three vehicle subcollections concurrently using [Future.wait]
+  /// Fetches all seven vehicle subcollections concurrently using [Future.wait]
   /// (rather than Dart 3's `Record.wait`) so any subcollection `_guardOp`
   /// [GarageFirestoreException] is rethrown directly with its original stack
   /// trace instead of being wrapped in a `ParallelWaitError`.
   Future<
-    (
-      QuerySnapshot<Map<String, dynamic>>,
-      QuerySnapshot<Map<String, dynamic>>,
-      QuerySnapshot<Map<String, dynamic>>,
-    )
+    ({
+      QuerySnapshot<Map<String, dynamic>> plan,
+      QuerySnapshot<Map<String, dynamic>> records,
+      QuerySnapshot<Map<String, dynamic>> odometer,
+      QuerySnapshot<Map<String, dynamic>> fuel,
+      QuerySnapshot<Map<String, dynamic>> parts,
+      QuerySnapshot<Map<String, dynamic>> checkItems,
+      QuerySnapshot<Map<String, dynamic>> workshops,
+    })
   >
   _fetchVehicleSubcollections(String uid, String vehicleId) async {
     final List<QuerySnapshot<Map<String, dynamic>>> results =
@@ -1153,9 +1765,37 @@ class FirestoreGarageRepository implements GarageRepository {
               path: _odometerCollectionPath(uid, vehicleId),
               action: () => _odometerCol(uid, vehicleId).get(),
             ),
+            _guardOp(
+              operationType: FirestoreOperationType.list,
+              path: _fuelCollectionPath(uid, vehicleId),
+              action: () => _fuelCol(uid, vehicleId).get(),
+            ),
+            _guardOp(
+              operationType: FirestoreOperationType.list,
+              path: _partsCollectionPath(uid, vehicleId),
+              action: () => _partsCol(uid, vehicleId).get(),
+            ),
+            _guardOp(
+              operationType: FirestoreOperationType.list,
+              path: _checkItemsCollectionPath(uid, vehicleId),
+              action: () => _checkItemsCol(uid, vehicleId).get(),
+            ),
+            _guardOp(
+              operationType: FirestoreOperationType.list,
+              path: _workshopsCollectionPath(uid, vehicleId),
+              action: () => _workshopsCol(uid, vehicleId).get(),
+            ),
           ],
         );
-    return (results[0], results[1], results[2]);
+    return (
+      plan: results[0],
+      records: results[1],
+      odometer: results[2],
+      fuel: results[3],
+      parts: results[4],
+      checkItems: results[5],
+      workshops: results[6],
+    );
   }
 
   Future<DateTime?> _readExistingUserCreatedAt(

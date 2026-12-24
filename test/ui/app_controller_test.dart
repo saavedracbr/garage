@@ -200,6 +200,147 @@ class _SpyGarageRepository implements GarageRepository {
     await _maybeDelayWrite();
     await delegate.restoreBackup(uid: uid, bundle: bundle);
   }
+
+  @override
+  Future<void> updateOdometerLog({
+    required String uid,
+    required Vehicle updatedVehicle,
+    required OdometerLog updatedLog,
+  }) async {
+    _recordWrite();
+    await _maybeDelayWrite();
+    await delegate.updateOdometerLog(
+      uid: uid,
+      updatedVehicle: updatedVehicle,
+      updatedLog: updatedLog,
+    );
+  }
+
+  @override
+  Future<void> deleteOdometerLog({
+    required String uid,
+    required Vehicle updatedVehicle,
+    required String logId,
+  }) async {
+    _recordWrite();
+    await _maybeDelayWrite();
+    await delegate.deleteOdometerLog(
+      uid: uid,
+      updatedVehicle: updatedVehicle,
+      logId: logId,
+    );
+  }
+
+  @override
+  Future<void> upsertPlanItemsBatch(
+    String uid,
+    String vehicleId,
+    List<MaintenancePlanItem> items,
+  ) async {
+    _recordWrite();
+    await _maybeDelayWrite();
+    await delegate.upsertPlanItemsBatch(uid, vehicleId, items);
+  }
+
+  @override
+  Future<void> saveFuelLogAtomic({
+    required String uid,
+    required String vehicleId,
+    required FuelLog log,
+    Vehicle? updatedVehicle,
+    OdometerLog? newOdometerLog,
+  }) async {
+    _recordWrite();
+    await _maybeDelayWrite();
+    await delegate.saveFuelLogAtomic(
+      uid: uid,
+      vehicleId: vehicleId,
+      log: log,
+      updatedVehicle: updatedVehicle,
+      newOdometerLog: newOdometerLog,
+    );
+  }
+
+  @override
+  Future<void> deleteFuelLog({
+    required String uid,
+    required String vehicleId,
+    required String fuelLogId,
+  }) async {
+    _recordWrite();
+    await _maybeDelayWrite();
+    await delegate.deleteFuelLog(
+      uid: uid,
+      vehicleId: vehicleId,
+      fuelLogId: fuelLogId,
+    );
+  }
+
+  @override
+  Future<void> upsertPartCatalogItem(
+    String uid,
+    String vehicleId,
+    SparePartItem item,
+  ) async {
+    _recordWrite();
+    await _maybeDelayWrite();
+    await delegate.upsertPartCatalogItem(uid, vehicleId, item);
+  }
+
+  @override
+  Future<void> deletePartCatalogItem(
+    String uid,
+    String vehicleId,
+    String partId,
+  ) async {
+    _recordWrite();
+    await _maybeDelayWrite();
+    await delegate.deletePartCatalogItem(uid, vehicleId, partId);
+  }
+
+  @override
+  Future<void> upsertCheckItem(
+    String uid,
+    String vehicleId,
+    CheckItem item,
+  ) async {
+    _recordWrite();
+    await _maybeDelayWrite();
+    await delegate.upsertCheckItem(uid, vehicleId, item);
+  }
+
+  @override
+  Future<void> deleteCheckItem(
+    String uid,
+    String vehicleId,
+    String checkId,
+  ) async {
+    _recordWrite();
+    await _maybeDelayWrite();
+    await delegate.deleteCheckItem(uid, vehicleId, checkId);
+  }
+
+  @override
+  Future<void> upsertWorkshop(
+    String uid,
+    String vehicleId,
+    Workshop workshop,
+  ) async {
+    _recordWrite();
+    await _maybeDelayWrite();
+    await delegate.upsertWorkshop(uid, vehicleId, workshop);
+  }
+
+  @override
+  Future<void> deleteWorkshop(
+    String uid,
+    String vehicleId,
+    String workshopId,
+  ) async {
+    _recordWrite();
+    await _maybeDelayWrite();
+    await delegate.deleteWorkshop(uid, vehicleId, workshopId);
+  }
 }
 
 class _SpyNotificationScheduler implements NotificationScheduler {
@@ -253,6 +394,8 @@ class _SpyFileExportPlatform implements FileExportPlatform {
       <({String filename, String content, String mimeType})>[];
   final List<({String filename, Uint8List bytes})> pdfExports =
       <({String filename, Uint8List bytes})>[];
+  final List<({String filename, Uint8List bytes, String mimeType})> byteExports =
+      <({String filename, Uint8List bytes, String mimeType})>[];
   String? nextPickedJson;
 
   @override
@@ -262,6 +405,15 @@ class _SpyFileExportPlatform implements FileExportPlatform {
     required String mimeType,
   }) async {
     textExports.add((filename: filename, content: content, mimeType: mimeType));
+  }
+
+  @override
+  Future<void> shareOrDownloadBytes({
+    required String filename,
+    required Uint8List bytes,
+    required String mimeType,
+  }) async {
+    byteExports.add((filename: filename, bytes: bytes, mimeType: mimeType));
   }
 
   @override
@@ -339,7 +491,7 @@ void main() {
       expect(controller.state.isAuthenticated, isFalse);
       expect(controller.state.needsOnboarding, isFalse);
       expect(controller.state.vehicle?.currentOdometerKm, 116000);
-      expect(controller.state.planItems, hasLength(18));
+      expect(controller.state.planItems, hasLength(KiaRio2012GlpTemplate.itemCount));
       expect(controller.state.records, hasLength(3));
       expect(controller.state.overdueItems, hasLength(2));
       expect(controller.state.dueSoonItems, hasLength(3));
@@ -593,7 +745,7 @@ void main() {
       expect(exportPlatform.textExports[0].content, contains('BEGIN:VCALENDAR'));
       expect(exportPlatform.textExports[1].content, contains('BEGIN:VCALENDAR'));
       expect(exportPlatform.textExports[2].content, contains('Fecha'));
-      expect(exportPlatform.textExports[3].content, contains('"schemaVersion": 1'));
+      expect(exportPlatform.textExports[3].content, contains('"schemaVersion": 2'));
       expect(exportPlatform.pdfExports, hasLength(1));
       expect(
         String.fromCharCodes(exportPlatform.pdfExports.first.bytes.take(5)),
@@ -1861,6 +2013,163 @@ void main() {
       },
     );
   });
+
+  group('Phase 2 controller flows', () {
+    test('covers fuel logs, odometer edit/delete, template upgrade, check item auto-resolve, parts catalog, workshops, attachments & fuel CSV', () async {
+      final InMemoryAttachmentRepository attachmentRepo =
+          InMemoryAttachmentRepository();
+      final AppController p2Controller = AppController(
+        authRepository: authRepo,
+        cloudRepository: cloudRepo,
+        previewRepository: previewRepo,
+        previewAttachmentRepository: attachmentRepo,
+        notificationScheduler: notifications,
+        fileExportPlatform: exportPlatform,
+        clock: () => fixedNow,
+      );
+      addTearDown(p2Controller.dispose);
+      await _pumpMicrotasks();
+
+      // Fuel log create + delete
+      final FuelLog fuel = FuelLog.create(
+        id: 'fuel_test_1',
+        date: fixedNow,
+        odometerKm: 116250,
+        fuelKind: FuelKind.glp,
+        volumeGallons: 9.2,
+        inputUnit: FuelVolumeUnit.gallons,
+        totalCost: 62.56,
+        fullTank: true,
+        station: 'Grifo Demo Lima',
+        createdAt: fixedNow,
+      );
+      expect(await p2Controller.saveFuelLog(draft: fuel), isTrue);
+      await _pumpMicrotasks();
+      expect(p2Controller.state.fuelLogs.any((FuelLog f) => f.station == 'Grifo Demo Lima'), isTrue);
+      expect(p2Controller.state.fuelAnalytics.overfillWarnings, isNotEmpty);
+      expect(await p2Controller.exportFuelCsv(), isTrue);
+      expect(exportPlatform.textExports.last.filename, contains('tanqueadas'));
+      final FuelLog savedFuel = p2Controller.state.fuelLogs.firstWhere(
+        (FuelLog f) => f.station == 'Grifo Demo Lima',
+      );
+      expect(await p2Controller.deleteFuelLog(savedFuel), isTrue);
+      await _pumpMicrotasks();
+
+      // Odometer log edit
+      final OdometerLog firstOdo = p2Controller.state.odometerLogs.first;
+      expect(
+        await p2Controller.editOdometerLog(
+          existingLog: firstOdo,
+          odometerKm: firstOdo.odometerKm + 50,
+          date: firstOdo.date,
+        ),
+        isTrue,
+      );
+      await _pumpMicrotasks();
+
+      // Add missing template plan items (inserts missing on 19-item plan)
+      final List<MaintenancePlanItem> phase1Items = p2Controller.state.planItems
+          .where((MaintenancePlanItem p) => p.templateKey == 'glp_tank_retest')
+          .toList();
+      if (phase1Items.isNotEmpty) {
+        expect(await p2Controller.deletePlanItem(phase1Items.first.id), isTrue);
+        await _pumpMicrotasks();
+        expect(p2Controller.state.missingTemplatePlanItems, isNotEmpty);
+        expect(await p2Controller.addMissingTemplatePlanItems(), isTrue);
+        await _pumpMicrotasks();
+        expect(p2Controller.state.missingTemplatePlanItems, isEmpty);
+      }
+
+      // Check item + auto-resolve via saveRecord
+      final CheckItem check = CheckItem(
+        id: 'chk_noise_1',
+        title: 'Ruido leve al frenar',
+        category: MaintenanceCategory.brakes,
+        priority: Criticality.medium,
+        status: CheckItemStatus.open,
+        reportedDate: fixedNow,
+        reportedOdometerKm: 116000,
+        createdAt: fixedNow,
+        updatedAt: fixedNow,
+      );
+      expect(await p2Controller.saveCheckItem(check, isNew: true), isTrue);
+      await _pumpMicrotasks();
+      final CheckItem createdCheck = p2Controller.state.checkItems.firstWhere(
+        (CheckItem c) => c.title == 'Ruido leve al frenar',
+      );
+      expect(createdCheck.status, CheckItemStatus.open);
+      final MaintenanceRecord resolveRec = MaintenanceRecord.create(
+        id: 'rec_resolve_chk',
+        date: fixedNow,
+        odometerKm: 116260,
+        category: MaintenanceCategory.brakes,
+        title: 'Cambio de pastillas delanteras',
+        laborCost: 50,
+        createdAt: fixedNow,
+      );
+      expect(
+        await p2Controller.saveRecord(
+          draft: resolveRec,
+          sourceCheckItemId: createdCheck.id,
+        ),
+        isTrue,
+      );
+      await _pumpMicrotasks();
+      expect(
+        p2Controller.state.checkItems
+            .firstWhere((CheckItem c) => c.id == createdCheck.id)
+            .status,
+        CheckItemStatus.resolved,
+      );
+
+      // Custom spare part CRUD
+      final SparePartItem part = SparePartItem(
+        id: 'part_custom_1',
+        name: 'Foco H4 Osram',
+        category: MaintenanceCategory.electrical,
+        unitLabel: 'ud',
+        referencePricePen: 35.0,
+        isCustom: true,
+        createdAt: fixedNow,
+        updatedAt: fixedNow,
+      );
+      expect(await p2Controller.saveCustomPart(part, isNew: true), isTrue);
+      await _pumpMicrotasks();
+      final SparePartItem savedPart = p2Controller.state.customParts.firstWhere(
+        (SparePartItem p) => p.name == 'Foco H4 Osram',
+      );
+      expect(await p2Controller.deleteCustomPart(savedPart.id), isTrue);
+      await _pumpMicrotasks();
+
+      // Workshop CRUD
+      final Workshop shop = Workshop(
+        id: 'ws_1',
+        name: 'Taller Surquillo Test',
+        district: 'Surquillo',
+        specialties: const <String>['GLP', 'Frenos'],
+        isFavorite: true,
+        createdAt: fixedNow,
+        updatedAt: fixedNow,
+      );
+      expect(await p2Controller.saveWorkshop(shop, isNew: true), isTrue);
+      await _pumpMicrotasks();
+      final Workshop savedShop = p2Controller.state.workshops.firstWhere(
+        (Workshop w) => w.name == 'Taller Surquillo Test',
+      );
+      expect(await p2Controller.deleteWorkshop(savedShop.id), isTrue);
+      await _pumpMicrotasks();
+
+      // Attachment upload + delete
+      final AttachmentRef? ref = await p2Controller.uploadAttachment(
+        rawBytes: Uint8List.fromList(<int>[0x25, 0x50, 0x44, 0x46, 0x2D]),
+        filename: 'boleta_test.pdf',
+        mimeType: 'application/pdf',
+        label: 'Boleta Taller',
+      );
+      expect(ref, isNotNull);
+      await p2Controller.deleteAttachment(ref!);
+    });
+  });
 }
 
 class _GenericStreamGarageRepo implements GarageRepository {
@@ -1914,11 +2223,40 @@ class _GenericStreamGarageRepo implements GarageRepository {
   );
 
   @override
+  Future<void> updateOdometerLog({
+    required String uid,
+    required Vehicle updatedVehicle,
+    required OdometerLog updatedLog,
+  }) => delegate.updateOdometerLog(
+    uid: uid,
+    updatedVehicle: updatedVehicle,
+    updatedLog: updatedLog,
+  );
+
+  @override
+  Future<void> deleteOdometerLog({
+    required String uid,
+    required Vehicle updatedVehicle,
+    required String logId,
+  }) => delegate.deleteOdometerLog(
+    uid: uid,
+    updatedVehicle: updatedVehicle,
+    logId: logId,
+  );
+
+  @override
   Future<void> upsertPlanItem(
     String uid,
     String vehicleId,
     MaintenancePlanItem item,
   ) => delegate.upsertPlanItem(uid, vehicleId, item);
+
+  @override
+  Future<void> upsertPlanItemsBatch(
+    String uid,
+    String vehicleId,
+    List<MaintenancePlanItem> items,
+  ) => delegate.upsertPlanItemsBatch(uid, vehicleId, items);
 
   @override
   Future<void> deletePlanItem(String uid, String vehicleId, String itemId) =>
@@ -1953,6 +2291,74 @@ class _GenericStreamGarageRepo implements GarageRepository {
     recordId: recordId,
     revertedPlanItems: revertedPlanItems,
   );
+
+  @override
+  Future<void> saveFuelLogAtomic({
+    required String uid,
+    required String vehicleId,
+    required FuelLog log,
+    Vehicle? updatedVehicle,
+    OdometerLog? newOdometerLog,
+  }) => delegate.saveFuelLogAtomic(
+    uid: uid,
+    vehicleId: vehicleId,
+    log: log,
+    updatedVehicle: updatedVehicle,
+    newOdometerLog: newOdometerLog,
+  );
+
+  @override
+  Future<void> deleteFuelLog({
+    required String uid,
+    required String vehicleId,
+    required String fuelLogId,
+  }) => delegate.deleteFuelLog(
+    uid: uid,
+    vehicleId: vehicleId,
+    fuelLogId: fuelLogId,
+  );
+
+  @override
+  Future<void> upsertPartCatalogItem(
+    String uid,
+    String vehicleId,
+    SparePartItem item,
+  ) => delegate.upsertPartCatalogItem(uid, vehicleId, item);
+
+  @override
+  Future<void> deletePartCatalogItem(
+    String uid,
+    String vehicleId,
+    String partId,
+  ) => delegate.deletePartCatalogItem(uid, vehicleId, partId);
+
+  @override
+  Future<void> upsertCheckItem(
+    String uid,
+    String vehicleId,
+    CheckItem item,
+  ) => delegate.upsertCheckItem(uid, vehicleId, item);
+
+  @override
+  Future<void> deleteCheckItem(
+    String uid,
+    String vehicleId,
+    String checkId,
+  ) => delegate.deleteCheckItem(uid, vehicleId, checkId);
+
+  @override
+  Future<void> upsertWorkshop(
+    String uid,
+    String vehicleId,
+    Workshop workshop,
+  ) => delegate.upsertWorkshop(uid, vehicleId, workshop);
+
+  @override
+  Future<void> deleteWorkshop(
+    String uid,
+    String vehicleId,
+    String workshopId,
+  ) => delegate.deleteWorkshop(uid, vehicleId, workshopId);
 
   @override
   Future<void> restoreBackup({

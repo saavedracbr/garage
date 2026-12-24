@@ -1,0 +1,28 @@
+[
+  {
+    "origin": [
+      "https://garage.saavedracbr.com",
+      "https://garage-web-ninx75k3aq-wl.a.run.app",
+      "https://garage-web-866091227704.us-west2.run.app",
+      "http://localhost",
+      "http://localhost:8080",
+      "http://127.0.0.1"
+    ],
+    "method": ["GET", "HEAD", "PUT", "POST", "DELETE", "OPTIONS"],
+    "responseHeader": [
+      "Content-Type",
+      "Content-Length",
+      "Content-Range",
+      "ETag",
+      "Authorization",
+      "X-Firebase-Storage-Version",
+      "X-Goog-Resumable",
+      "X-Goog-Upload-Protocol",
+      "X-Goog-Upload-Command",
+      "X-Goog-Upload-Offset",
+      "X-Goog-Upload-Status",
+      "X-Goog-Upload-URL"
+    ],
+    "maxAgeSeconds": 3600
+  }
+]

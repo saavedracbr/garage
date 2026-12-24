@@ -35,6 +35,19 @@ class WebFileExportPlatform implements FileExportPlatform {
   }
 
   @override
+  Future<void> shareOrDownloadBytes({
+    required String filename,
+    required Uint8List bytes,
+    required String mimeType,
+  }) async {
+    _triggerDownload(
+      bytes: bytes,
+      filename: filename,
+      mimeType: mimeType,
+    );
+  }
+
+  @override
   Future<String?> pickJsonFileContent() {
     final Completer<String?> completer = Completer<String?>();
     final web.HTMLInputElement input = web.HTMLInputElement()

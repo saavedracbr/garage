@@ -17,7 +17,7 @@ void main() {
       blueprint = jsonDecode(rawBlueprint) as Map<String, dynamic>;
     });
 
-    test('contains all 6 entities and maps all 5 Firestore paths cleanly', () {
+    test('contains all 11 entities and maps all 9 Firestore paths cleanly', () {
       final Map<String, dynamic> entities =
           blueprint['entities'] as Map<String, dynamic>;
       final Map<String, dynamic> firestore =
@@ -27,11 +27,16 @@ void main() {
         entities.keys.toSet(),
         <String>{
           'UserPreferences',
+          'AttachmentRef',
           'Vehicle',
           'MaintenancePlanItem',
           'MaintenancePart',
           'MaintenanceRecord',
           'OdometerLog',
+          'FuelLog',
+          'SparePartItem',
+          'CheckItem',
+          'Workshop',
         },
       );
 
@@ -59,6 +64,26 @@ void main() {
               'schema': 'OdometerLog',
               'description': anything,
             },
+        '/users/{userId}/vehicles/{vehicleId}/fuelLogs/{fuelLogId}':
+            <String, dynamic>{
+              'schema': 'FuelLog',
+              'description': anything,
+            },
+        '/users/{userId}/vehicles/{vehicleId}/partCatalog/{partId}':
+            <String, dynamic>{
+              'schema': 'SparePartItem',
+              'description': anything,
+            },
+        '/users/{userId}/vehicles/{vehicleId}/checkItems/{checkId}':
+            <String, dynamic>{
+              'schema': 'CheckItem',
+              'description': anything,
+            },
+        '/users/{userId}/vehicles/{vehicleId}/workshops/{workshopId}':
+            <String, dynamic>{
+              'schema': 'Workshop',
+              'description': anything,
+            },
       });
     });
 
@@ -73,11 +98,16 @@ void main() {
               .toSet();
 
       expect(propsOf('UserPreferences'), UserPreferences.firestoreFields);
+      expect(propsOf('AttachmentRef'), AttachmentRef.wireFields);
       expect(propsOf('Vehicle'), Vehicle.firestoreFields);
       expect(propsOf('MaintenancePlanItem'), MaintenancePlanItem.firestoreFields);
       expect(propsOf('MaintenancePart'), MaintenancePart.wireFields);
       expect(propsOf('MaintenanceRecord'), MaintenanceRecord.firestoreFields);
       expect(propsOf('OdometerLog'), OdometerLog.firestoreFields);
+      expect(propsOf('FuelLog'), FuelLog.firestoreFields);
+      expect(propsOf('SparePartItem'), SparePartItem.firestoreFields);
+      expect(propsOf('CheckItem'), CheckItem.firestoreFields);
+      expect(propsOf('Workshop'), Workshop.firestoreFields);
 
       // Verify enums & key limits align with AppConstants.
       final Map<String, dynamic> prefsProps =
@@ -273,14 +303,17 @@ void main() {
           .toSet();
     }
 
-    test('covers all 5 explicit match blocks plus catch-all deny and required ACLs', () {
+    test('covers all 9 explicit match blocks plus catch-all deny and required ACLs', () {
       expect(rawRules, contains('match /users/{userId}'));
       expect(rawRules, contains('match /vehicles/{vehicleId}'));
       expect(rawRules, contains('match /maintenancePlan/{itemId}'));
       expect(rawRules, contains('match /maintenanceRecords/{recordId}'));
       expect(rawRules, contains('match /odometerLogs/{logId}'));
+      expect(rawRules, contains('match /fuelLogs/{fuelLogId}'));
+      expect(rawRules, contains('match /partCatalog/{partId}'));
+      expect(rawRules, contains('match /checkItems/{checkId}'));
+      expect(rawRules, contains('match /workshops/{workshopId}'));
       expect(rawRules, contains('allow list: if false;'));
-      expect(rawRules, contains('allow update: if false;'));
       expect(
         rawRules,
         contains('match /{document=**} {\n      allow read, write: if false;\n    }'),
@@ -358,7 +391,7 @@ void main() {
       fail('Unclosed function body for $functionName');
     }
 
-    test('uses compact keys().size() == N && keys().hasAll([...]) on fixed-key schemas', () {
+    test('uses compact keys().size() == N && keys().hasAll([...]) on fixed-key schemas and hasAll+hasOnly on optional-field schemas', () {
       void expectFixedKeySchema({
         required String functionName,
         required String targetVar,
@@ -388,9 +421,9 @@ void main() {
         expectedFields: UserPreferences.firestoreFields,
       );
       expectFixedKeySchema(
-        functionName: 'isValidVehicle',
-        targetVar: 'data',
-        expectedFields: Vehicle.firestoreFields,
+        functionName: 'isValidAttachment',
+        targetVar: 'att',
+        expectedFields: AttachmentRef.wireFields,
       );
       expectFixedKeySchema(
         functionName: 'isValidPart',
@@ -398,14 +431,40 @@ void main() {
         expectedFields: MaintenancePart.wireFields,
       );
       expectFixedKeySchema(
-        functionName: 'isValidMaintenanceRecord',
-        targetVar: 'data',
-        expectedFields: MaintenanceRecord.firestoreFields,
-      );
-      expectFixedKeySchema(
         functionName: 'isValidOdometerLog',
         targetVar: 'data',
         expectedFields: OdometerLog.firestoreFields,
+      );
+      expectFixedKeySchema(
+        functionName: 'isValidFuelLog',
+        targetVar: 'data',
+        expectedFields: FuelLog.firestoreFields,
+      );
+      expectFixedKeySchema(
+        functionName: 'isValidSparePartItem',
+        targetVar: 'data',
+        expectedFields: SparePartItem.firestoreFields,
+      );
+      expectFixedKeySchema(
+        functionName: 'isValidCheckItem',
+        targetVar: 'data',
+        expectedFields: CheckItem.firestoreFields,
+      );
+      expectFixedKeySchema(
+        functionName: 'isValidWorkshop',
+        targetVar: 'data',
+        expectedFields: Workshop.firestoreFields,
+      );
+
+      // Vehicle keeps 18 required Phase 1 keys + 11 optional Phase 2 keys.
+      final String vehicleBody = extractFunctionBody('isValidVehicle');
+      expect(
+        extractStringListArg(vehicleBody, 'data.keys().hasAll'),
+        Vehicle.requiredFirestoreFields,
+      );
+      expect(
+        extractStringListArg(vehicleBody, 'data.keys().hasOnly'),
+        Vehicle.firestoreFields,
       );
 
       // MaintenancePlanItem has 5 optional/nullable keys so it keeps hasAll + hasOnly.
@@ -427,6 +486,17 @@ void main() {
           'createdAt',
           'updatedAt',
         },
+      );
+
+      // MaintenanceRecord keeps 14 required Phase 1 keys + optional attachments.
+      final String recordBody = extractFunctionBody('isValidMaintenanceRecord');
+      expect(
+        extractStringListArg(recordBody, 'data.keys().hasAll'),
+        MaintenanceRecord.requiredFirestoreFields,
+      );
+      expect(
+        extractStringListArg(recordBody, 'data.keys().hasOnly'),
+        MaintenanceRecord.firestoreFields,
       );
     });
 
@@ -694,9 +764,15 @@ void main() {
         ),
       );
 
-      // Only 'uid' uses areImmutableFieldsUnchanged; createdAt uses isCreatedAtUnchanged().
+      // 'uid' and 'source' use areImmutableFieldsUnchanged; createdAt uses isCreatedAtUnchanged().
       expect(
         RegExp(r"areImmutableFieldsUnchanged\(\['uid'\]\)")
+            .allMatches(codeOnly)
+            .length,
+        1,
+      );
+      expect(
+        RegExp(r"areImmutableFieldsUnchanged\(\['source'\]\)")
             .allMatches(codeOnly)
             .length,
         1,
@@ -710,11 +786,11 @@ void main() {
         isNot(contains("areImmutableFieldsUnchanged(['createdAt'])")),
       );
 
-      // 4 mutable collections call isCreatedAtUnchanged() (excluding function declaration).
+      // 9 mutable collections call isCreatedAtUnchanged() (excluding function declaration).
       final int createdAtCalls = RegExp(r'isCreatedAtUnchanged\(\)')
           .allMatches(codeOnly)
           .length;
-      expect(createdAtCalls, 5); // 1 definition + 4 allow update rules
+      expect(createdAtCalls, 10); // 1 definition + 9 allow update rules
     });
 
     test('validates isValidUid(userId) and isValidDocId(vehicleId) on nested creates and enforces per-match update guards without existsAfter', () {
@@ -768,11 +844,11 @@ void main() {
       );
       expect(
         extractRuleClause(vehiclesDirect, 'create'),
-        'isOwner(userId) && isValidUid(userId) && isValidDocId(vehicleId) && isValidVehicle(request.resource.data)',
+        'isOwner(userId) && isValidUid(userId) && isValidDocId(vehicleId) && isValidVehicle(request.resource.data, userId, vehicleId)',
       );
       expect(
         extractRuleClause(vehiclesDirect, 'update'),
-        'isOwner(userId) && isCreatedAtUnchanged() && isValidVehicle(request.resource.data)',
+        'isOwner(userId) && isCreatedAtUnchanged() && isValidVehicle(request.resource.data, userId, vehicleId)',
       );
 
       final String planDirect = extractDirectRulesBlock(
@@ -792,11 +868,11 @@ void main() {
       );
       expect(
         extractRuleClause(recordsDirect, 'create'),
-        'isOwner(userId) && isValidUid(userId) && isValidDocId(vehicleId) && isValidDocId(recordId) && isValidMaintenanceRecord(request.resource.data)',
+        'isOwner(userId) && isValidUid(userId) && isValidDocId(vehicleId) && isValidDocId(recordId) && isValidMaintenanceRecord(request.resource.data, userId, vehicleId)',
       );
       expect(
         extractRuleClause(recordsDirect, 'update'),
-        'isOwner(userId) && isCreatedAtUnchanged() && isValidMaintenanceRecord(request.resource.data)',
+        'isOwner(userId) && isCreatedAtUnchanged() && isValidMaintenanceRecord(request.resource.data, userId, vehicleId)',
       );
 
       final String odometerDirect = extractDirectRulesBlock(
@@ -806,7 +882,58 @@ void main() {
         extractRuleClause(odometerDirect, 'create'),
         'isOwner(userId) && isValidUid(userId) && isValidDocId(vehicleId) && isValidDocId(logId) && isValidOdometerLog(request.resource.data)',
       );
-      expect(extractRuleClause(odometerDirect, 'update'), 'false');
+      expect(
+        extractRuleClause(odometerDirect, 'update'),
+        "isOwner(userId) && areImmutableFieldsUnchanged(['source']) && isCreatedAtUnchanged() && isValidOdometerLog(request.resource.data)",
+      );
+
+      final String fuelDirect = extractDirectRulesBlock(
+        'match /fuelLogs/{fuelLogId}',
+      );
+      expect(
+        extractRuleClause(fuelDirect, 'create'),
+        'isOwner(userId) && isValidUid(userId) && isValidDocId(vehicleId) && isValidDocId(fuelLogId) && isValidFuelLog(request.resource.data)',
+      );
+      expect(
+        extractRuleClause(fuelDirect, 'update'),
+        'isOwner(userId) && isCreatedAtUnchanged() && isValidFuelLog(request.resource.data)',
+      );
+
+      final String partsDirect = extractDirectRulesBlock(
+        'match /partCatalog/{partId}',
+      );
+      expect(
+        extractRuleClause(partsDirect, 'create'),
+        'isOwner(userId) && isValidUid(userId) && isValidDocId(vehicleId) && isValidDocId(partId) && isValidSparePartItem(request.resource.data)',
+      );
+      expect(
+        extractRuleClause(partsDirect, 'update'),
+        'isOwner(userId) && isCreatedAtUnchanged() && isValidSparePartItem(request.resource.data)',
+      );
+
+      final String checksDirect = extractDirectRulesBlock(
+        'match /checkItems/{checkId}',
+      );
+      expect(
+        extractRuleClause(checksDirect, 'create'),
+        'isOwner(userId) && isValidUid(userId) && isValidDocId(vehicleId) && isValidDocId(checkId) && isValidCheckItem(request.resource.data)',
+      );
+      expect(
+        extractRuleClause(checksDirect, 'update'),
+        'isOwner(userId) && isCreatedAtUnchanged() && isValidCheckItem(request.resource.data)',
+      );
+
+      final String workshopsDirect = extractDirectRulesBlock(
+        'match /workshops/{workshopId}',
+      );
+      expect(
+        extractRuleClause(workshopsDirect, 'create'),
+        'isOwner(userId) && isValidUid(userId) && isValidDocId(vehicleId) && isValidDocId(workshopId) && isValidWorkshop(request.resource.data)',
+      );
+      expect(
+        extractRuleClause(workshopsDirect, 'update'),
+        'isOwner(userId) && isCreatedAtUnchanged() && isValidWorkshop(request.resource.data)',
+      );
 
       // Guard against re-introducing read-quota calls anywhere in rules.
       expect(rawRules, isNot(contains('existsAfter')));
@@ -994,6 +1121,68 @@ void main() {
           reason: 'RE2 pattern must directly reject ${jsonEncode(unicodeWs)}',
         );
       }
+    });
+  });
+
+  group('storage.rules structural & Zero-PII invariants', () {
+    late String rawStorageRules;
+
+    setUpAll(() {
+      final File file = File('storage.rules');
+      expect(file.existsSync(), isTrue);
+      rawStorageRules = file.readAsStringSync();
+    });
+
+    test('declares rules_version = 2, service firebase.storage, balanced delimiters, owner-only attachment rules, and deny catch-all', () {
+      final List<String> storageLines = rawStorageRules.split('\n');
+      expect(storageLines.first.trim(), "rules_version = '2';");
+      expect(rawStorageRules, contains('service firebase.storage'));
+      expect(
+        rawStorageRules,
+        contains(
+          'match /users/{userId}/vehicles/{vehicleId}/attachments/{attachmentFile}',
+        ),
+      );
+      expect(rawStorageRules, contains('allow create, update: if'));
+      expect(rawStorageRules, contains('allow delete: if'));
+      expect(rawStorageRules, contains('10 * 1024 * 1024'));
+      expect(
+        rawStorageRules,
+        contains('^(image/(jpeg|png|webp)|application/pdf)\$'),
+      );
+      expect(
+        rawStorageRules,
+        contains('match /{allPaths=**} {\n      allow read, write: if false;\n    }'),
+      );
+
+      final String codeOnly = storageLines
+          .where((String l) => !l.trimLeft().startsWith('//'))
+          .join('\n');
+      expect(codeOnly, isNot(contains('if true')));
+      expect(rawStorageRules.toLowerCase(), isNot(contains('@gmail.com')));
+      expect(rawStorageRules.toLowerCase(), isNot(contains('.jks')));
+      expect(
+        RegExp(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}')
+            .hasMatch(rawStorageRules),
+        isFalse,
+      );
+
+      int braceDepth = 0;
+      int parenDepth = 0;
+      for (final String line in storageLines) {
+        if (line.trimLeft().startsWith('//')) continue;
+        for (int i = 0; i < line.length; i++) {
+          final String ch = line[i];
+          if (ch == '{') braceDepth++;
+          if (ch == '}') braceDepth--;
+          if (ch == '(') parenDepth++;
+          if (ch == ')') parenDepth--;
+          expect(braceDepth, greaterThanOrEqualTo(0));
+          expect(parenDepth, greaterThanOrEqualTo(0));
+        }
+      }
+      expect(braceDepth, 0);
+      expect(parenDepth, 0);
     });
   });
 }

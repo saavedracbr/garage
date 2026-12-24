@@ -364,6 +364,50 @@ class ExportService {
     return _rfc4180Encoder.convert(rows);
   }
 
+  /// Generates an RFC 4180 UTF-8 BOM CSV export of GLP & Gasoline fill-ups.
+  String generateFuelCsv({required List<FuelLog> fuelLogs}) {
+    final List<FuelLog> sorted = List<FuelLog>.of(fuelLogs)
+      ..sort((FuelLog a, FuelLog b) {
+        final int dateCmp = compareCalendarDates(b.date, a.date);
+        if (dateCmp != 0) return dateCmp;
+        final int kmCmp = b.odometerKm.compareTo(a.odometerKm);
+        if (kmCmp != 0) return kmCmp;
+        return a.id.compareTo(b.id);
+      });
+
+    final List<List<dynamic>> rows = <List<dynamic>>[
+      const <String>[
+        'Fecha',
+        'Odometro_km',
+        'Combustible',
+        'Octanaje',
+        'Galones',
+        'Litros',
+        'Precio_Galon_PEN',
+        'Total_PEN',
+        'Tanque_Lleno',
+        'Grifo',
+        'Notas',
+      ],
+    ];
+    for (final FuelLog log in sorted) {
+      rows.add(<dynamic>[
+        formatDatePe(log.date),
+        log.odometerKm.toString(),
+        log.fuelKind.labelEs,
+        log.octane,
+        log.volumeGallons.toStringAsFixed(3),
+        log.volumeLiters.toStringAsFixed(2),
+        round2(log.pricePerGallon).toStringAsFixed(2),
+        round2(log.totalCost).toStringAsFixed(2),
+        log.fullTank ? 'Sí' : 'No',
+        log.station,
+        log.notes,
+      ]);
+    }
+    return _rfc4180Encoder.convert(rows);
+  }
+
   // ---------------------------------------------------------------------------
   // 3. Versioned JSON Backup & Crash-Proof Validated Restore
   // ---------------------------------------------------------------------------
@@ -442,16 +486,7 @@ class ExportService {
       }
     }
 
-    // 1. Envelope keys (hasAll + hasOnly)
-    addValidationErrors(
-      DomainValidators.validateMapKeys(
-        decoded,
-        requiredKeys: BackupBundle.envelopeFields,
-        allowedKeys: BackupBundle.envelopeFields,
-      ),
-    );
-
-    // 2. Envelope scalar metadata
+    // 1. Validate schemaVersion first so v1 and v2 envelopes use the right key set.
     final Object? rawSchemaVersion = decoded['schemaVersion'];
     int? schemaVersion;
     if (decoded.containsKey('schemaVersion')) {
@@ -461,16 +496,30 @@ class ExportService {
           'El campo "schemaVersion" debe ser un número entero.',
           'invalid_type',
         );
-      } else if (rawSchemaVersion != AppConstants.backupSchemaVersion) {
+      } else if (!AppConstants.supportedBackupSchemaVersions.contains(
+        rawSchemaVersion,
+      )) {
         addError(
           'schemaVersion',
-          'Versión de esquema no soportada ($rawSchemaVersion); se requiere versión ${AppConstants.backupSchemaVersion}.',
+          'Versión de esquema no soportada ($rawSchemaVersion); se requiere versión 1 o ${AppConstants.backupSchemaVersion}.',
           'invalid_enum',
         );
       } else {
         schemaVersion = rawSchemaVersion;
       }
     }
+
+    // 2. Envelope keys (hasAll + hasOnly matching schemaVersion 1 or 2)
+    final Set<String> expectedEnvelopeFields = schemaVersion == 1
+        ? BackupBundle.envelopeFieldsV1
+        : BackupBundle.envelopeFields;
+    addValidationErrors(
+      DomainValidators.validateMapKeys(
+        decoded,
+        requiredKeys: expectedEnvelopeFields,
+        allowedKeys: expectedEnvelopeFields,
+      ),
+    );
 
     final Object? rawApp = decoded['app'];
     String? appId;
@@ -647,6 +696,105 @@ class ExportService {
       }
     }
 
+    // 8. Phase 2 collections (present in schemaVersion: 2; empty in v1)
+    final Map<String, dynamic> root = decoded;
+    List<FuelLog> parseFuelLogs() {
+      final List<FuelLog> out = <FuelLog>[];
+      final Object? raw = root['fuelLogs'];
+      if (raw == null) return out;
+      if (raw is! List) {
+        addError('fuelLogs', 'La sección "fuelLogs" debe ser una lista JSON.', 'invalid_type');
+        return out;
+      }
+      for (int i = 0; i < raw.length; i++) {
+        final Object? entry = raw[i];
+        if (entry is! Map<String, dynamic>) {
+          addError('fuelLogs[$i]', 'Elemento fuelLogs[$i] inválido.', 'invalid_type');
+          continue;
+        }
+        try {
+          out.add(FuelLog.fromJson(entry));
+        } on FormatException catch (e) {
+          addError('fuelLogs[$i]', e.message, 'invalid_format');
+        }
+      }
+      return out;
+    }
+
+    List<SparePartItem> parsePartCatalog() {
+      final List<SparePartItem> out = <SparePartItem>[];
+      final Object? raw = root['partCatalog'];
+      if (raw == null) return out;
+      if (raw is! List) {
+        addError('partCatalog', 'La sección "partCatalog" debe ser una lista JSON.', 'invalid_type');
+        return out;
+      }
+      for (int i = 0; i < raw.length; i++) {
+        final Object? entry = raw[i];
+        if (entry is! Map<String, dynamic>) {
+          addError('partCatalog[$i]', 'Elemento partCatalog[$i] inválido.', 'invalid_type');
+          continue;
+        }
+        try {
+          out.add(SparePartItem.fromJson(entry));
+        } on FormatException catch (e) {
+          addError('partCatalog[$i]', e.message, 'invalid_format');
+        }
+      }
+      return out;
+    }
+
+    List<CheckItem> parseCheckItems() {
+      final List<CheckItem> out = <CheckItem>[];
+      final Object? raw = root['checkItems'];
+      if (raw == null) return out;
+      if (raw is! List) {
+        addError('checkItems', 'La sección "checkItems" debe ser una lista JSON.', 'invalid_type');
+        return out;
+      }
+      for (int i = 0; i < raw.length; i++) {
+        final Object? entry = raw[i];
+        if (entry is! Map<String, dynamic>) {
+          addError('checkItems[$i]', 'Elemento checkItems[$i] inválido.', 'invalid_type');
+          continue;
+        }
+        try {
+          out.add(CheckItem.fromJson(entry));
+        } on FormatException catch (e) {
+          addError('checkItems[$i]', e.message, 'invalid_format');
+        }
+      }
+      return out;
+    }
+
+    List<Workshop> parseWorkshops() {
+      final List<Workshop> out = <Workshop>[];
+      final Object? raw = root['workshops'];
+      if (raw == null) return out;
+      if (raw is! List) {
+        addError('workshops', 'La sección "workshops" debe ser una lista JSON.', 'invalid_type');
+        return out;
+      }
+      for (int i = 0; i < raw.length; i++) {
+        final Object? entry = raw[i];
+        if (entry is! Map<String, dynamic>) {
+          addError('workshops[$i]', 'Elemento workshops[$i] inválido.', 'invalid_type');
+          continue;
+        }
+        try {
+          out.add(Workshop.fromJson(entry));
+        } on FormatException catch (e) {
+          addError('workshops[$i]', e.message, 'invalid_format');
+        }
+      }
+      return out;
+    }
+
+    final List<FuelLog> fuelLogs = parseFuelLogs();
+    final List<SparePartItem> partCatalog = parsePartCatalog();
+    final List<CheckItem> checkItems = parseCheckItems();
+    final List<Workshop> workshops = parseWorkshops();
+
     if (errors.isNotEmpty ||
         schemaVersion == null ||
         appId == null ||
@@ -665,6 +813,10 @@ class ExportService {
       maintenancePlan: planItems,
       maintenanceRecords: records,
       odometerLogs: odometerLogs,
+      fuelLogs: fuelLogs,
+      partCatalog: partCatalog,
+      checkItems: checkItems,
+      workshops: workshops,
     );
 
     final ValidationResult domainValidation =
@@ -904,6 +1056,37 @@ class ExportService {
       return null;
     }
 
+    final String glpSystemBrand = _readOptString(map, 'glpSystemBrand', prefix, addError) ?? '';
+    final String glpTankBrand = _readOptString(map, 'glpTankBrand', prefix, addError) ?? '';
+    final String glpTankSerial = _readOptString(map, 'glpTankSerial', prefix, addError) ?? '';
+    final double glpTankCapacityLiters = map.containsKey('glpTankCapacityLiters') &&
+            map['glpTankCapacityLiters'] is num
+        ? (map['glpTankCapacityLiters'] as num).toDouble()
+        : AppConstants.defaultGlpTankCapacityLiters;
+    final DateTime? glpTankManufactureDate = map.containsKey('glpTankManufactureDate') &&
+            map['glpTankManufactureDate'] != null
+        ? _parseStrictUtcDate(map['glpTankManufactureDate'])
+        : null;
+    final String soatProvider = _readOptString(map, 'soatProvider', prefix, addError) ?? '';
+    final String soatPolicyNumber = _readOptString(map, 'soatPolicyNumber', prefix, addError) ?? '';
+    final String insuranceProvider = _readOptString(map, 'insuranceProvider', prefix, addError) ?? '';
+    final String insurancePolicyNumber = _readOptString(map, 'insurancePolicyNumber', prefix, addError) ?? '';
+    final String roadsidePhone = _readOptString(map, 'roadsidePhone', prefix, addError) ?? '';
+    final List<AttachmentRef> vaultAttachments = <AttachmentRef>[];
+    if (map['vaultAttachments'] is List) {
+      final List<dynamic> rawVault = map['vaultAttachments'] as List<dynamic>;
+      for (int i = 0; i < rawVault.length; i++) {
+        final Object? entry = rawVault[i];
+        if (entry is Map<String, dynamic>) {
+          try {
+            vaultAttachments.add(AttachmentRef.fromJson(entry));
+          } on FormatException catch (e) {
+            addError('${prefix}vaultAttachments[$i]', e.message, 'invalid_format');
+          }
+        }
+      }
+    }
+
     return Vehicle(
       id: id,
       make: make,
@@ -922,6 +1105,17 @@ class ExportService {
       lastOdometerDate: lastOdometerDate,
       avgKmPerDay: avgKmPerDay,
       baselineCompleted: baselineCompleted,
+      glpSystemBrand: glpSystemBrand,
+      glpTankBrand: glpTankBrand,
+      glpTankSerial: glpTankSerial,
+      glpTankCapacityLiters: glpTankCapacityLiters,
+      glpTankManufactureDate: glpTankManufactureDate,
+      soatProvider: soatProvider,
+      soatPolicyNumber: soatPolicyNumber,
+      insuranceProvider: insuranceProvider,
+      insurancePolicyNumber: insurancePolicyNumber,
+      roadsidePhone: roadsidePhone,
+      vaultAttachments: List<AttachmentRef>.unmodifiable(vaultAttachments),
       createdAt: createdAt,
       updatedAt: updatedAt,
     );
@@ -1262,6 +1456,21 @@ class ExportService {
       return null;
     }
 
+    final List<AttachmentRef> attachments = <AttachmentRef>[];
+    if (map['attachments'] is List) {
+      final List<dynamic> rawAtts = map['attachments'] as List<dynamic>;
+      for (int i = 0; i < rawAtts.length; i++) {
+        final Object? entry = rawAtts[i];
+        if (entry is Map<String, dynamic>) {
+          try {
+            attachments.add(AttachmentRef.fromJson(entry));
+          } on FormatException catch (e) {
+            addError('${prefix}attachments[$i]', e.message, 'invalid_format');
+          }
+        }
+      }
+    }
+
     return MaintenanceRecord(
       id: id,
       date: date,
@@ -1276,6 +1485,7 @@ class ExportService {
       parts: List<MaintenancePart>.unmodifiable(parts),
       linkedPlanItemIds: List<String>.unmodifiable(linkedIds),
       notes: notes,
+      attachments: List<AttachmentRef>.unmodifiable(attachments),
       createdAt: createdAt,
       updatedAt: updatedAt,
     );
@@ -1397,6 +1607,9 @@ class ExportService {
     required DateTime now,
     CitvScheduleInfo? citvSchedule,
     MilestoneRadar? milestoneRadar,
+    FuelAnalyticsSummary? fuelAnalytics,
+    TcoAnalyticsSummary? tcoAnalytics,
+    Map<String, Uint8List> attachmentImages = const <String, Uint8List>{},
   }) async {
     const PdfColor rojoSenal = PdfColor.fromInt(AppConstants.rojoSenalLightHex);
     const PdfColor lightGrey = PdfColors.grey100;
@@ -2022,6 +2235,145 @@ class ExportService {
               }
 
               widgets.add(pw.SizedBox(height: 6));
+            }
+          }
+
+          if (fuelAnalytics != null && fuelAnalytics.totalCount > 0 ||
+              tcoAnalytics != null) {
+            widgets.add(pw.SizedBox(height: 10));
+            widgets.add(
+              _pdfSectionTitle(
+                'Resumen de Combustible y Costo Total (TCO)',
+                rojoSenal,
+              ),
+            );
+            widgets.add(pw.SizedBox(height: 6));
+            widgets.add(
+              pw.Container(
+                width: double.infinity,
+                padding: const pw.EdgeInsets.all(10),
+                decoration: pw.BoxDecoration(
+                  color: lightGrey,
+                  border: pw.Border.all(color: borderGrey, width: 0.7),
+                  borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
+                ),
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: <pw.Widget>[
+                    if (fuelAnalytics != null && fuelAnalytics.totalCount > 0)
+                      _pdfKeyValueRow(
+                        'Rendimiento GLP prom.',
+                        fuelAnalytics.avgGlpKmPerGallon != null
+                            ? '${fuelAnalytics.avgGlpKmPerGallon!.toStringAsFixed(1)} km/gal'
+                            : 'N/D',
+                        'Gasto Combustible',
+                        formatPen(fuelAnalytics.totalFuelCost, currency: currency),
+                      ),
+                    if (fuelAnalytics != null && fuelAnalytics.totalCount > 0)
+                      pw.SizedBox(height: 4),
+                    if (tcoAnalytics != null)
+                      _pdfKeyValueRow(
+                        'Costo Total (TCO)',
+                        formatPen(tcoAnalytics.totalCost, currency: currency),
+                        'Costo Total / $distanceUnit',
+                        formatCostPerKm(
+                          tcoAnalytics.costPerKm,
+                          currency: currency,
+                          distanceUnit: distanceUnit,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          final List<({MaintenanceRecord record, AttachmentRef ref, Uint8List? bytes})>
+          appendixEntries =
+              <({MaintenanceRecord record, AttachmentRef ref, Uint8List? bytes})>[
+                for (final MaintenanceRecord record in sortedRecords)
+                  for (final AttachmentRef ref in record.attachments)
+                    if (attachmentImages.containsKey(ref.id) || ref.isPdf)
+                      (
+                        record: record,
+                        ref: ref,
+                        bytes: attachmentImages[ref.id],
+                      ),
+              ];
+          if (appendixEntries.isNotEmpty && attachmentImages.isNotEmpty) {
+            widgets.add(pw.SizedBox(height: 12));
+            widgets.add(
+              _pdfSectionTitle('Anexo: Boletas y Comprobantes', rojoSenal),
+            );
+            widgets.add(pw.SizedBox(height: 6));
+            for (final entry in appendixEntries) {
+              final String caption = sanitizePdfSingleLine(
+                '${formatDatePe(entry.record.date)} - ${entry.record.title} - '
+                '${entry.ref.label.isNotEmpty ? entry.ref.label : entry.ref.name}',
+              );
+              if (entry.bytes != null) {
+                try {
+                  final pw.MemoryImage img = pw.MemoryImage(entry.bytes!);
+                  widgets.add(
+                    pw.Container(
+                      margin: const pw.EdgeInsets.only(bottom: 10),
+                      padding: const pw.EdgeInsets.all(6),
+                      decoration: pw.BoxDecoration(
+                        border: pw.Border.all(color: borderGrey, width: 0.6),
+                        borderRadius: const pw.BorderRadius.all(
+                          pw.Radius.circular(4),
+                        ),
+                      ),
+                      child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: <pw.Widget>[
+                          pw.Text(
+                            caption,
+                            style: pw.TextStyle(
+                              fontSize: 8,
+                              fontWeight: pw.FontWeight.bold,
+                              color: textDark,
+                            ),
+                          ),
+                          pw.SizedBox(height: 4),
+                          pw.ConstrainedBox(
+                            constraints: const pw.BoxConstraints(maxHeight: 280),
+                            child: pw.Image(img, fit: pw.BoxFit.contain),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                } catch (_) {
+                  widgets.add(
+                    pw.Padding(
+                      padding: const pw.EdgeInsets.only(bottom: 4),
+                      child: pw.Text(
+                        sanitizePdfSingleLine(
+                          '$caption (imagen no incrustable en PDF)',
+                        ),
+                        style: const pw.TextStyle(
+                          fontSize: 7.5,
+                          color: textMuted,
+                        ),
+                      ),
+                    ),
+                  );
+                }
+              } else {
+                widgets.add(
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.only(bottom: 4),
+                    child: pw.Text(
+                      sanitizePdfSingleLine('[PDF adjunto] $caption'),
+                      style: const pw.TextStyle(
+                        fontSize: 7.5,
+                        color: textMuted,
+                      ),
+                    ),
+                  ),
+                );
+              }
             }
           }
 

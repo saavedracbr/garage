@@ -16,10 +16,12 @@ class PlanScreen extends StatefulWidget {
     super.key,
     required this.controller,
     required this.state,
+    this.onOpenHistoryForPlanItem,
   });
 
   final AppController controller;
   final GarageState state;
+  final ValueChanged<String>? onOpenHistoryForPlanItem;
 
   @override
   State<PlanScreen> createState() => _PlanScreenState();
@@ -59,133 +61,254 @@ class _PlanScreenState extends State<PlanScreen> {
     );
   }
 
+  void _showMatchingParts(MaintenancePlanItem item) {
+    final List<SparePartItem> matches = widget.state.mergedPartsCatalog
+        .where(
+          (SparePartItem p) =>
+              item.templateKey != null &&
+              p.linkedPlanTemplateKey == item.templateKey,
+        )
+        .toList();
+    showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        final String currency = widget.state.preferences.currency;
+        return AlertDialog(
+          title: Text('Repuestos: ${item.name}'),
+          content: SingleChildScrollView(
+            child: matches.isEmpty
+                ? const Text(
+                    'No hay repuestos vinculados en el catálogo para esta regla.',
+                  )
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: matches
+                        .map(
+                          (SparePartItem p) => Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  p.name,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                if (p.oemCode.isNotEmpty)
+                                  Text('OEM: ${p.oemCode}'),
+                                if (p.aftermarketEquivalents.isNotEmpty)
+                                  Text('Alt: ${p.aftermarketEquivalents}'),
+                                Text(
+                                  'Ref: ${formatPen(p.estimatedServiceTotalPen, currency: currency)} '
+                                  '(${formatQuantity(p.defaultQuantity)} ${p.unitLabel})',
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                        .toList(),
+                  ),
+          ),
+          actions: <Widget>[
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cerrar'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final ColorScheme scheme = theme.colorScheme;
     final String unit = widget.state.preferences.distanceUnit;
     final List<EvaluatedPlanItem> filtered = _filteredItems();
+    final List<MaintenancePlanItem> missingRules =
+        widget.state.missingTemplatePlanItems;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-        Wrap(
-          spacing: 12,
-          runSpacing: 10,
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: <Widget>[
-            Text(
-              'Ciclo de vida y plan',
-              style: theme.textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.w700,
+          if (missingRules.isNotEmpty) ...<Widget>[
+            Card(
+              key: const Key('banner_plan_template_upgrade'),
+              color: scheme.primaryContainer.withValues(alpha: 0.7),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      'Actualización recomendada (${missingRules.length} reglas GLP)',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: scheme.onPrimaryContainer,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Agrega controles de diafragmas STAG AC R02 y reprueba de cilindro GLP sin alterar tus registros actuales.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onPrimaryContainer,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    FilledButton.icon(
+                      key: const Key('btn_add_missing_plan_rules'),
+                      onPressed: widget.state.isSyncing
+                          ? null
+                          : () =>
+                                widget.controller.addMissingTemplatePlanItems(),
+                      icon: const Icon(Icons.playlist_add, size: 18),
+                      label: Text(
+                        'Agregar ${missingRules.length} nuevas reglas GLP recomendadas',
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-            FilledButton.icon(
-              key: const Key('btn_add_plan_item'),
-              onPressed: () =>
-                  showPlanItemFormSheet(context, controller: widget.controller),
-              icon: const Icon(Icons.add),
-              label: const Text('Nueva regla'),
-            ),
+            const SizedBox(height: 12),
           ],
-        ),
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: <Widget>[
-            ChoiceChip(
-              label: Text('Todos (${widget.state.evaluatedPlan.length})'),
-              selected: _statusFilter == null,
-              onSelected: (_) => setState(() => _statusFilter = null),
-            ),
-            for (final MaintenanceStatus status in MaintenanceStatus.values)
-              ChoiceChip(
-                label: Text(status.labelEs),
-                selected: _statusFilter == status,
-                onSelected: (_) => setState(() => _statusFilter = status),
+          Wrap(
+            spacing: 12,
+            runSpacing: 10,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              Text(
+                'Ciclo de vida y plan',
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
               ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        DropdownButtonFormField<MaintenanceCategory?>(
-          initialValue: _categoryFilter,
-          isExpanded: true,
-          decoration: const InputDecoration(
-            labelText: 'Filtrar por categoría',
-            isDense: true,
-          ),
-          items: <DropdownMenuItem<MaintenanceCategory?>>[
-            const DropdownMenuItem<MaintenanceCategory?>(
-              value: null,
-              child: Text('Todas las categorías'),
-            ),
-            for (final MaintenanceCategory category
-                in MaintenanceCategory.values)
-              DropdownMenuItem<MaintenanceCategory?>(
-                value: category,
-                child: Text(category.labelEs),
-              ),
-          ],
-          onChanged: (MaintenanceCategory? value) {
-            setState(() => _categoryFilter = value);
-          },
-        ),
-        const SizedBox(height: 16),
-        if (filtered.isEmpty)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                children: <Widget>[
-                  Icon(
-                    Icons.build_circle_outlined,
-                    size: 40,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(height: 10),
-                  const Text(
-                    'No hay reglas que coincidan con el filtro seleccionado.',
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 10),
-                  OutlinedButton(
-                    onPressed: () {
-                      setState(() {
-                        _statusFilter = null;
-                        _categoryFilter = null;
-                      });
-                    },
-                    child: const Text('Ver todas las reglas'),
-                  ),
-                ],
-              ),
-            ),
-          )
-        else
-          for (final EvaluatedPlanItem evaluated in filtered)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: _PlanItemCard(
-                evaluated: evaluated,
-                unit: unit,
-                onMarkDone: () => _openMarkAsDone(evaluated),
-                onEdit: () => showPlanItemFormSheet(
+              FilledButton.icon(
+                key: const Key('btn_add_plan_item'),
+                onPressed: () => showPlanItemFormSheet(
                   context,
                   controller: widget.controller,
-                  existingItem: evaluated.item,
                 ),
-                onToggleActive: (bool active) =>
-                    widget.controller.togglePlanItemActive(
-                      evaluated.item,
-                      active,
-                    ),
+                icon: const Icon(Icons.add),
+                label: const Text('Nueva regla'),
               ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              ChoiceChip(
+                label: Text('Todos (${widget.state.evaluatedPlan.length})'),
+                selected: _statusFilter == null,
+                onSelected: (_) => setState(() => _statusFilter = null),
+              ),
+              for (final MaintenanceStatus status in MaintenanceStatus.values)
+                ChoiceChip(
+                  label: Text(status.labelEs),
+                  selected: _statusFilter == status,
+                  onSelected: (_) => setState(() => _statusFilter = status),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          DropdownButtonFormField<MaintenanceCategory?>(
+            initialValue: _categoryFilter,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Filtrar por categoría',
+              isDense: true,
             ),
-        const SizedBox(height: 24),
+            items: <DropdownMenuItem<MaintenanceCategory?>>[
+              const DropdownMenuItem<MaintenanceCategory?>(
+                value: null,
+                child: Text('Todas las categorías'),
+              ),
+              for (final MaintenanceCategory category
+                  in MaintenanceCategory.values)
+                DropdownMenuItem<MaintenanceCategory?>(
+                  value: category,
+                  child: Text(category.labelEs),
+                ),
+            ],
+            onChanged: (MaintenanceCategory? value) {
+              setState(() => _categoryFilter = value);
+            },
+          ),
+          const SizedBox(height: 16),
+          if (filtered.isEmpty)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  children: <Widget>[
+                    Icon(
+                      Icons.build_circle_outlined,
+                      size: 40,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'No hay reglas que coincidan con el filtro seleccionado.',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 10),
+                    OutlinedButton(
+                      onPressed: () {
+                        setState(() {
+                          _statusFilter = null;
+                          _categoryFilter = null;
+                        });
+                      },
+                      child: const Text('Ver todas las reglas'),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else
+            for (final EvaluatedPlanItem evaluated in filtered)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: _PlanItemCard(
+                  evaluated: evaluated,
+                  unit: unit,
+                  historyCount: widget.state.records
+                      .where(
+                        (MaintenanceRecord r) =>
+                            r.linkedPlanItemIds.contains(evaluated.item.id),
+                      )
+                      .length,
+                  hasCatalogPart:
+                      evaluated.item.templateKey != null &&
+                      widget.state.mergedPartsCatalog.any(
+                        (SparePartItem p) =>
+                            p.linkedPlanTemplateKey ==
+                            evaluated.item.templateKey,
+                      ),
+                  onMarkDone: () => _openMarkAsDone(evaluated),
+                  onEdit: () => showPlanItemFormSheet(
+                    context,
+                    controller: widget.controller,
+                    existingItem: evaluated.item,
+                  ),
+                  onShowParts: () => _showMatchingParts(evaluated.item),
+                  onOpenHistory: widget.onOpenHistoryForPlanItem == null
+                      ? null
+                      : () =>
+                            widget.onOpenHistoryForPlanItem!(evaluated.item.id),
+                  onToggleActive: (bool active) => widget.controller
+                      .togglePlanItemActive(evaluated.item, active),
+                ),
+              ),
+          const SizedBox(height: 24),
         ],
       ),
     );
@@ -196,16 +319,24 @@ class _PlanItemCard extends StatelessWidget {
   const _PlanItemCard({
     required this.evaluated,
     required this.unit,
+    required this.historyCount,
+    required this.hasCatalogPart,
     required this.onMarkDone,
     required this.onEdit,
+    required this.onShowParts,
     required this.onToggleActive,
+    this.onOpenHistory,
   });
 
   final EvaluatedPlanItem evaluated;
   final String unit;
+  final int historyCount;
+  final bool hasCatalogPart;
   final VoidCallback onMarkDone;
   final VoidCallback onEdit;
+  final VoidCallback onShowParts;
   final ValueChanged<bool> onToggleActive;
+  final VoidCallback? onOpenHistory;
 
   @override
   Widget build(BuildContext context) {
@@ -344,6 +475,20 @@ class _PlanItemCard extends StatelessWidget {
                   icon: const Icon(Icons.edit_outlined),
                   label: const Text('Editar'),
                 ),
+                if (hasCatalogPart)
+                  OutlinedButton.icon(
+                    key: Key('plan_part_info_${item.id}'),
+                    onPressed: onShowParts,
+                    icon: const Icon(Icons.inventory_2_outlined, size: 18),
+                    label: const Text('Repuesto'),
+                  ),
+                if (historyCount > 0 && onOpenHistory != null)
+                  TextButton.icon(
+                    key: Key('plan_history_jump_${item.id}'),
+                    onPressed: onOpenHistory,
+                    icon: const Icon(Icons.history_outlined, size: 18),
+                    label: Text('Historial ($historyCount)'),
+                  ),
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[

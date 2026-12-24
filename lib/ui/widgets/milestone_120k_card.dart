@@ -12,11 +12,13 @@ class Milestone120kCard extends StatelessWidget {
     required this.radar,
     required this.distanceUnit,
     this.onMarkDone,
+    this.onOpen120kList,
   });
 
   final MilestoneRadar radar;
   final String distanceUnit;
   final ValueChanged<EvaluatedPlanItem>? onMarkDone;
+  final VoidCallback? onOpen120kList;
 
   @override
   Widget build(BuildContext context) {
@@ -142,6 +144,15 @@ class Milestone120kCard extends StatelessWidget {
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),
+              ),
+            ],
+            if (onOpen120kList != null) ...<Widget>[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                key: const Key('btn_open_120k_list'),
+                onPressed: onOpen120kList,
+                icon: const Icon(Icons.shopping_cart_outlined, size: 18),
+                label: const Text('Lista de compras 120k'),
               ),
             ],
           ],

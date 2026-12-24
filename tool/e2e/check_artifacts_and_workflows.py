@@ -460,7 +460,7 @@ def check_firestore_rules(repo_root: Path) -> tuple[CheckResult, str | None]:
             f"Invalid CEL string escape(s) in non-raw .matches(): {', '.join(bad_escapes[:5])}"
         )
 
-    # All 5 explicit collection match blocks
+    # All 9 explicit collection match blocks
     required_matches = [
         ("users", r"\bmatch\s+/?users/\{[A-Za-z0-9_]+\}\s*\{"),
         (
@@ -478,6 +478,22 @@ def check_firestore_rules(repo_root: Path) -> tuple[CheckResult, str | None]:
         (
             "odometerLogs",
             r"\bmatch\s+/?(?:users/\{[A-Za-z0-9_]+\}/vehicles/\{[A-Za-z0-9_]+\}/)?odometerLogs/\{[A-Za-z0-9_]+\}\s*\{",
+        ),
+        (
+            "fuelLogs",
+            r"\bmatch\s+/?(?:users/\{[A-Za-z0-9_]+\}/vehicles/\{[A-Za-z0-9_]+\}/)?fuelLogs/\{[A-Za-z0-9_]+\}\s*\{",
+        ),
+        (
+            "partCatalog",
+            r"\bmatch\s+/?(?:users/\{[A-Za-z0-9_]+\}/vehicles/\{[A-Za-z0-9_]+\}/)?partCatalog/\{[A-Za-z0-9_]+\}\s*\{",
+        ),
+        (
+            "checkItems",
+            r"\bmatch\s+/?(?:users/\{[A-Za-z0-9_]+\}/vehicles/\{[A-Za-z0-9_]+\}/)?checkItems/\{[A-Za-z0-9_]+\}\s*\{",
+        ),
+        (
+            "workshops",
+            r"\bmatch\s+/?(?:users/\{[A-Za-z0-9_]+\}/vehicles/\{[A-Za-z0-9_]+\}/)?workshops/\{[A-Za-z0-9_]+\}\s*\{",
         ),
     ]
     for col_name, pat in required_matches:
@@ -581,13 +597,13 @@ def check_firestore_rules(repo_root: Path) -> tuple[CheckResult, str | None]:
     if ".size()" not in code_no_strings:
         errors.append("Missing `.size()` length/array bounds checks")
 
-    # >= 5 isValid* functions referenced on create, update, and any permissive write
+    # >= 9 isValid* functions referenced on create, update, and any permissive write
     validators = sorted(
         set(re.findall(r"\bfunction\s+(isValid[A-Za-z0-9_]+)\s*\(", code_no_strings))
     )
-    if len(validators) < 5:
+    if len(validators) < 9:
         errors.append(
-            f"Expected >= 5 `isValid*` validator functions, found {len(validators)}: {validators}"
+            f"Expected >= 9 `isValid*` validator functions, found {len(validators)}: {validators}"
         )
     else:
         create_stmts = re.findall(
@@ -607,13 +623,13 @@ def check_firestore_rules(repo_root: Path) -> tuple[CheckResult, str | None]:
         update_blob = "\n".join(permissive_updates + permissive_writes)
         used_on_create = [v for v in validators if re.search(rf"\b{re.escape(v)}\s*\(", create_blob)]
         used_on_update = [v for v in validators if re.search(rf"\b{re.escape(v)}\s*\(", update_blob)]
-        if len(used_on_create) < 5:
+        if len(used_on_create) < 9:
             errors.append(
-                f"Expected >= 5 `isValid*` validators referenced on create, found {len(used_on_create)}"
+                f"Expected >= 9 `isValid*` validators referenced on create, found {len(used_on_create)}"
             )
-        if len(used_on_update) < 4:
+        if len(used_on_update) < 9:
             errors.append(
-                f"Expected >= 4 `isValid*` validators referenced on update, found {len(used_on_update)}"
+                f"Expected >= 9 `isValid*` validators referenced on update, found {len(used_on_update)}"
             )
         if any(not re.search(r"\bisValid[A-Za-z0-9_]+\s*\(", c) for c in permissive_creates):
             errors.append("Found permissive `allow create` rule without an `isValid*` validator")
@@ -719,7 +735,7 @@ def check_firestore_rules(repo_root: Path) -> tuple[CheckResult, str | None]:
             name="firestore.rules structural security checks",
             status="PASS",
             duration_ms=dur,
-            details=f"Valid rules_version 2, 5 collections, {len(validators)} isValid* validators, deny catch-all, 0 anti-patterns",
+            details=f"Valid rules_version 2, 9 collections, {len(validators)} isValid* validators, deny catch-all, 0 anti-patterns",
         ),
         code_no_strings,
     )
@@ -765,10 +781,16 @@ def check_blueprint_alignment(repo_root: Path, rules_code: str | None) -> CheckR
 
     required_entities = (
         "UserPreferences",
+        "AttachmentRef",
         "Vehicle",
         "MaintenancePlanItem",
+        "MaintenancePart",
         "MaintenanceRecord",
         "OdometerLog",
+        "FuelLog",
+        "SparePartItem",
+        "CheckItem",
+        "Workshop",
     )
     for ent_name in required_entities:
         ent = entities.get(ent_name)
@@ -791,6 +813,10 @@ def check_blueprint_alignment(repo_root: Path, rules_code: str | None) -> CheckR
         "/users/{*}/vehicles/{*}/maintenancePlan/{*}": "MaintenancePlanItem",
         "/users/{*}/vehicles/{*}/maintenanceRecords/{*}": "MaintenanceRecord",
         "/users/{*}/vehicles/{*}/odometerLogs/{*}": "OdometerLog",
+        "/users/{*}/vehicles/{*}/fuelLogs/{*}": "FuelLog",
+        "/users/{*}/vehicles/{*}/partCatalog/{*}": "SparePartItem",
+        "/users/{*}/vehicles/{*}/checkItems/{*}": "CheckItem",
+        "/users/{*}/vehicles/{*}/workshops/{*}": "Workshop",
     }
     declared_norm_paths: set[str] = set()
     for raw_path, spec in firestore_map.items():
@@ -834,7 +860,7 @@ def check_blueprint_alignment(repo_root: Path, rules_code: str | None) -> CheckR
         details=(
             "; ".join(errors)
             if errors
-            else f"All 5 entities and {len(declared_norm_paths)} Firestore paths align with firestore.rules"
+            else f"All 11 entities and {len(declared_norm_paths)} Firestore paths align with firestore.rules"
         ),
     )
 
@@ -1669,6 +1695,92 @@ def check_readme_dns_guide(repo_root: Path) -> CheckResult:
     )
 
 
+def check_storage_artifacts(repo_root: Path) -> CheckResult:
+    t0 = time.monotonic()
+    errors: list[str] = []
+
+    sr_path = repo_root / "storage.rules"
+    if not sr_path.is_file():
+        errors.append("Missing storage.rules at repository root")
+    else:
+        raw_sr = sr_path.read_text(encoding="utf-8", errors="replace")
+        pii = scan_text_for_pii(
+            raw_sr,
+            "storage.rules",
+            rule_ids={"PII-EMAIL", "PII-SECRET-MATERIAL", "PII-UPLOAD-REF"},
+        )
+        if pii:
+            errors.append(f"PII/secret literal in storage.rules ({len(pii)} findings)")
+        code_sr = strip_c_style_comments(raw_sr)
+        no_str_sr = strip_string_literals(code_sr)
+        if not re.match(r"^\s*rules_version\s*=\s*['\"]2['\"]\s*;", code_sr):
+            errors.append("storage.rules must begin with rules_version = '2';")
+        if "service firebase.storage" not in no_str_sr:
+            errors.append("storage.rules missing `service firebase.storage`")
+        if (
+            "match /users/{userId}/vehicles/{vehicleId}/attachments/{attachmentFile}"
+            not in no_str_sr
+        ):
+            errors.append("storage.rules missing owner-scoped attachments match block")
+        if "allow delete:" not in no_str_sr:
+            errors.append("storage.rules must separate `allow delete:` from create/update")
+        if "10 * 1024 * 1024" not in no_str_sr:
+            errors.append("storage.rules missing 10 MB size cap")
+        if "image/(jpeg|png|webp)|application/pdf" not in raw_sr:
+            errors.append("storage.rules missing MIME whitelist")
+        if not re.search(
+            r"match\s+/\{allPaths=\*\*\}\s*\{\s*allow\s+read\s*,\s*write\s*:\s*if\s+false\s*;\s*\}",
+            no_str_sr,
+        ):
+            errors.append("storage.rules missing catch-all deny `match /{allPaths=**}`")
+        for allow_m in re.finditer(
+            rf"\ballow\s+({_RULES_VERBS_PAT})(?:\s*:\s*if\s+([^;]+))?\s*;", no_str_sr
+        ):
+            cond_raw = allow_m.group(2)
+            if cond_raw is None or is_open_allow_condition(cond_raw.strip()):
+                errors.append("storage.rules contains forbidden open allow rule")
+                break
+
+    cors_path = repo_root / "storage-cors.json"
+    if not cors_path.is_file():
+        errors.append("Missing storage-cors.json at repository root")
+    else:
+        try:
+            cors_data = json.loads(cors_path.read_text(encoding="utf-8"))
+            if not isinstance(cors_data, list) or not cors_data:
+                errors.append("storage-cors.json must be a non-empty JSON list")
+            else:
+                cors_ok = any(
+                    isinstance(entry, dict)
+                    and "https://garage.saavedracbr.com"
+                    in {str(o) for o in entry.get("origin", [])}
+                    and {"GET", "PUT", "POST", "DELETE"}.issubset(
+                        {str(m).upper() for m in entry.get("method", [])}
+                    )
+                    for entry in cors_data
+                )
+                if not cors_ok:
+                    errors.append(
+                        "storage-cors.json missing https://garage.saavedracbr.com origin with GET/PUT/POST/DELETE"
+                    )
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"Invalid storage-cors.json: {exc}")
+
+    dur = int((time.monotonic() - t0) * 1000)
+    return CheckResult(
+        id="ART-08",
+        feature_ids=["F-08", "F-10"],
+        name="Cloud Storage rules & CORS configuration",
+        status="FAIL" if errors else "PASS",
+        duration_ms=dur,
+        details=(
+            "; ".join(errors)
+            if errors
+            else "storage.rules (rules_version 2, owner-only, 10 MB, MIME whitelist, deny catch-all, 0 PII) & storage-cors.json valid"
+        ),
+    )
+
+
 def run_all_checks(repo_root: Path) -> SuiteReport:
     started = utc_now_iso()
     t0 = time.monotonic()
@@ -1682,6 +1794,7 @@ def run_all_checks(repo_root: Path) -> SuiteReport:
     results.append(check_cloudrun_packaging(repo_root))
     results.append(check_github_workflows(repo_root))
     results.append(check_readme_dns_guide(repo_root))
+    results.append(check_storage_artifacts(repo_root))
 
     return SuiteReport(
         suite="check_artifacts_and_workflows",

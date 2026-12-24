@@ -5,10 +5,12 @@ import '../../config/app_constants.dart';
 import '../../state/app_controller.dart';
 import '../../state/garage_state.dart';
 import '../screens/costs_backup_screen.dart';
+import '../screens/fuel_screen.dart';
 import '../screens/history_screen.dart';
 import '../screens/onboarding_wizard_screen.dart';
 import '../screens/plan_screen.dart';
 import '../screens/status_screen.dart';
+import '../screens/vehicle_vault_screen.dart';
 import '../widgets/preferences_sheet.dart';
 import '../widgets/vehicle_profile_sheet.dart';
 
@@ -27,6 +29,7 @@ class _AppShellState extends State<AppShell> {
   static const double _extendedRailBreakpoint = 1100.0;
 
   int _selectedIndex = 0;
+  String? _historyPlanItemFilterId;
   bool _wasInOnboarding = false;
   String? _lastScheduledStatusMessage;
 
@@ -51,11 +54,30 @@ class _AppShellState extends State<AppShell> {
     });
   }
 
+  void _openHistoryForPlanItem(String planItemId) {
+    setState(() {
+      _historyPlanItemFilterId = planItemId;
+      _selectedIndex = 2;
+    });
+  }
+
   Widget _buildActiveTab(AppController controller, GarageState state) {
     return switch (_selectedIndex) {
       0 => StatusScreen(controller: controller, state: state),
-      1 => HistoryScreen(controller: controller, state: state),
-      2 => PlanScreen(controller: controller, state: state),
+      1 => FuelScreen(controller: controller, state: state),
+      2 => HistoryScreen(
+        key: ValueKey<String>(
+          'history_tab_${_historyPlanItemFilterId ?? 'all'}',
+        ),
+        controller: controller,
+        state: state,
+        initialPlanItemFilterId: _historyPlanItemFilterId,
+      ),
+      3 => PlanScreen(
+        controller: controller,
+        state: state,
+        onOpenHistoryForPlanItem: _openHistoryForPlanItem,
+      ),
       _ => CostsBackupScreen(controller: controller, state: state),
     };
   }
@@ -137,6 +159,17 @@ class _AppShellState extends State<AppShell> {
         actions: <Widget>[
           if (state.vehicle != null)
             IconButton(
+              key: const Key('btn_open_vault_appbar'),
+              tooltip: 'Bóveda rápida offline',
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => VehicleVaultScreen(controller: controller),
+                ),
+              ),
+              icon: const Icon(Icons.shield_outlined),
+            ),
+          if (state.vehicle != null)
+            IconButton(
               key: const Key('btn_open_vehicle_profile'),
               tooltip: 'Perfil del vehículo',
               onPressed: () =>
@@ -169,7 +202,10 @@ class _AppShellState extends State<AppShell> {
                       ? NavigationRailLabelType.none
                       : NavigationRailLabelType.all,
                   onDestinationSelected: (int index) {
-                    setState(() => _selectedIndex = index);
+                    setState(() {
+                      if (index != 2) _historyPlanItemFilterId = null;
+                      _selectedIndex = index;
+                    });
                   },
                   destinations: <NavigationRailDestination>[
                     _railDestination(
@@ -177,6 +213,13 @@ class _AppShellState extends State<AppShell> {
                       icon: Icons.dashboard_outlined,
                       selectedIcon: Icons.dashboard,
                       label: 'Estado',
+                      extended: extendedRail,
+                    ),
+                    _railDestination(
+                      key: const Key('nav_tab_fuel'),
+                      icon: Icons.local_gas_station_outlined,
+                      selectedIcon: Icons.local_gas_station,
+                      label: 'Tanqueo',
                       extended: extendedRail,
                     ),
                     _railDestination(
@@ -212,7 +255,10 @@ class _AppShellState extends State<AppShell> {
           : NavigationBar(
               selectedIndex: _selectedIndex,
               onDestinationSelected: (int index) {
-                setState(() => _selectedIndex = index);
+                setState(() {
+                  if (index != 2) _historyPlanItemFilterId = null;
+                  _selectedIndex = index;
+                });
               },
               destinations: const <NavigationDestination>[
                 NavigationDestination(
@@ -220,6 +266,12 @@ class _AppShellState extends State<AppShell> {
                   icon: Icon(Icons.dashboard_outlined),
                   selectedIcon: Icon(Icons.dashboard),
                   label: 'Estado',
+                ),
+                NavigationDestination(
+                  key: Key('nav_tab_fuel'),
+                  icon: Icon(Icons.local_gas_station_outlined),
+                  selectedIcon: Icon(Icons.local_gas_station),
+                  label: 'Tanqueo',
                 ),
                 NavigationDestination(
                   key: Key('nav_tab_history'),

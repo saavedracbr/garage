@@ -89,9 +89,67 @@
         "updatedAt"
       ]
     },
+    "AttachmentRef": {
+      "title": "Attachment Reference",
+      "description": "Metadata reference for a receipt photo or legal PDF stored in Firebase Cloud Storage under users/{userId}/vehicles/{vehicleId}/attachments/.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique attachment ID.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Original sanitized file name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "storagePath": {
+          "type": "string",
+          "description": "Cloud Storage object path scoped strictly under users/{userId}/vehicles/{vehicleId}/attachments/.",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "Validated content MIME type.",
+          "enum": ["image/jpeg", "image/png", "image/webp", "application/pdf"]
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "description": "Uploaded file size in bytes (max 10 MB).",
+          "minimum": 1,
+          "maximum": 10485760
+        },
+        "label": {
+          "type": "string",
+          "description": "Optional user caption or document label (e.g., SOAT 2026, Boleta Taller).",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "uploadedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Upload UTC timestamp stored natively as Firestore Timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "storagePath",
+        "mimeType",
+        "sizeBytes",
+        "label",
+        "uploadedAt"
+      ]
+    },
     "Vehicle": {
       "title": "Vehicle",
-      "description": "Private vehicle profile and current odometer state stored at /users/{userId}/vehicles/{vehicleId}. Document ID matches ^[a-zA-Z0-9_-]+$ (1..64 chars, non-reserved). Immutable fields: createdAt.",
+      "description": "Private vehicle profile, GLP equipment, legal vault metadata, and current odometer state stored at /users/{userId}/vehicles/{vehicleId}. Phase 2 fields are optional for backward compatibility with Phase 1 documents. Immutable fields: createdAt.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -187,6 +245,73 @@
         "baselineCompleted": {
           "type": "boolean",
           "description": "Whether initial baseline configuration has been completed for this vehicle."
+        },
+        "glpSystemBrand": {
+          "type": "string",
+          "description": "Optional private GLP kit/reducer model (e.g., STAG AC R02).",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "glpTankBrand": {
+          "type": "string",
+          "description": "Optional private GLP cylinder/tank brand.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "glpTankSerial": {
+          "type": "string",
+          "description": "Optional private GLP cylinder serial number.",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "glpTankCapacityLiters": {
+          "type": "number",
+          "description": "Nominal GLP tank capacity in liters (80% usable threshold applies).",
+          "minimum": 10.0,
+          "maximum": 200.0
+        },
+        "glpTankManufactureDate": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "Optional GLP tank manufacture date stored natively as Firestore Timestamp or null."
+        },
+        "soatProvider": {
+          "type": "string",
+          "description": "Optional SOAT insurer name.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "soatPolicyNumber": {
+          "type": "string",
+          "description": "Optional private SOAT policy number.",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "insuranceProvider": {
+          "type": "string",
+          "description": "Optional comprehensive insurance provider name.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "insurancePolicyNumber": {
+          "type": "string",
+          "description": "Optional private insurance policy number.",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "roadsidePhone": {
+          "type": "string",
+          "description": "Optional roadside assistance phone number.",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "vaultAttachments": {
+          "type": "array",
+          "description": "Optional legal document attachments (SOAT, CITV, policy, GLP cert; max 10).",
+          "maxItems": 10,
+          "items": {
+            "$ref": "#/entities/AttachmentRef"
+          }
         },
         "createdAt": {
           "type": "string",
@@ -380,7 +505,7 @@
     },
     "MaintenanceRecord": {
       "title": "Maintenance Record",
-      "description": "Completed service log stored at /users/{userId}/vehicles/{vehicleId}/maintenanceRecords/{recordId}. totalCost equals round2(laborCost + partsCost). Immutable fields: createdAt.",
+      "description": "Completed service log stored at /users/{userId}/vehicles/{vehicleId}/maintenanceRecords/{recordId}. totalCost equals round2(laborCost + partsCost). attachments is optional for backward compatibility. Immutable fields: createdAt.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -472,6 +597,14 @@
           "minLength": 0,
           "maxLength": 2000
         },
+        "attachments": {
+          "type": "array",
+          "description": "Optional receipt photo or PDF attachments stored in Cloud Storage (max 5).",
+          "maxItems": 5,
+          "items": {
+            "$ref": "#/entities/AttachmentRef"
+          }
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -502,7 +635,7 @@
     },
     "OdometerLog": {
       "title": "Odometer Log",
-      "description": "Append-only odometer reading checkpoint stored at /users/{userId}/vehicles/{vehicleId}/odometerLogs/{logId}. Updates are prohibited; entries may only be created or deleted by the owner.",
+      "description": "Odometer reading checkpoint stored at /users/{userId}/vehicles/{vehicleId}/odometerLogs/{logId}. Owners may edit date/odometerKm to fix typos while keeping createdAt immutable, or delete entries.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -520,7 +653,7 @@
         "source": {
           "type": "string",
           "description": "Origin of this odometer reading.",
-          "enum": ["manual", "maintenance", "onboarding", "import"]
+          "enum": ["manual", "maintenance", "fuel", "onboarding", "import"]
         },
         "createdAt": {
           "type": "string",
@@ -529,6 +662,404 @@
         }
       },
       "required": ["date", "odometerKm", "source", "createdAt"]
+    },
+    "FuelLog": {
+      "title": "Fuel Log",
+      "description": "GLP or Gasoline fill-up record stored at /users/{userId}/vehicles/{vehicleId}/fuelLogs/{fuelLogId}. Immutable fields: createdAt.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Fill-up date stored natively as Firestore Timestamp."
+        },
+        "odometerKm": {
+          "type": "integer",
+          "description": "Odometer reading at the station in kilometers.",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "fuelKind": {
+          "type": "string",
+          "description": "Fuel type.",
+          "enum": ["glp", "gasoline"]
+        },
+        "octane": {
+          "type": "string",
+          "description": "Optional gasoline octane label (e.g., Regular, Premium, 95, 97).",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "volumeGallons": {
+          "type": "number",
+          "description": "Fuel volume normalized in US gallons.",
+          "minimum": 0.05,
+          "maximum": 200.0
+        },
+        "inputUnit": {
+          "type": "string",
+          "description": "Unit originally used by the user when logging.",
+          "enum": ["gal", "l"]
+        },
+        "totalCost": {
+          "type": "number",
+          "description": "Total amount paid in PEN/currency.",
+          "minimum": 0.0,
+          "maximum": 5000.0
+        },
+        "pricePerGallon": {
+          "type": "number",
+          "description": "Derived price per US gallon.",
+          "minimum": 0.0,
+          "maximum": 200.0
+        },
+        "fullTank": {
+          "type": "boolean",
+          "description": "Whether the tank was filled to automatic shutoff."
+        },
+        "station": {
+          "type": "string",
+          "description": "Optional service station (grifo) name.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional notes about the fill-up.",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation UTC timestamp stored natively as Firestore Timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification UTC timestamp stored natively as Firestore Timestamp."
+        }
+      },
+      "required": [
+        "date",
+        "odometerKm",
+        "fuelKind",
+        "octane",
+        "volumeGallons",
+        "inputUnit",
+        "totalCost",
+        "pricePerGallon",
+        "fullTank",
+        "station",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SparePartItem": {
+      "title": "Spare Part Catalog Item",
+      "description": "Custom or overridden spare part entry stored at /users/{userId}/vehicles/{vehicleId}/partCatalog/{partId}. Immutable fields: createdAt.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "catalogKey": {
+          "type": ["string", "null"],
+          "description": "Stable template key when overriding a built-in catalog item (null for custom items).",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "description": "Part or fluid name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "description": "Vehicle system category.",
+          "enum": [
+            "engine",
+            "lpg",
+            "transmission",
+            "brakes",
+            "cooling",
+            "tires_suspension",
+            "electrical",
+            "cabin_ac",
+            "legal",
+            "other"
+          ]
+        },
+        "oemCode": {
+          "type": "string",
+          "description": "OEM Hyundai/Kia Mobis or primary code.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "aftermarketEquivalents": {
+          "type": "string",
+          "description": "Reliable aftermarket equivalents available in Peru.",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "specDetail": {
+          "type": "string",
+          "description": "Technical specs, dimensions, or fluid standards.",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "defaultQuantity": {
+          "type": "number",
+          "description": "Typical quantity required per service.",
+          "minimum": 0.01,
+          "maximum": 1000.0
+        },
+        "unitLabel": {
+          "type": "string",
+          "description": "Unit display label (e.g., L, ud, juego).",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "referencePricePen": {
+          "type": "number",
+          "description": "Editable Lima reference price per unit in PEN.",
+          "minimum": 0.0,
+          "maximum": 100000.0
+        },
+        "lastPaidPricePen": {
+          "type": ["number", "null"],
+          "description": "Optional last actual unit price paid in PEN.",
+          "minimum": 0.0,
+          "maximum": 100000.0
+        },
+        "preferredBrand": {
+          "type": "string",
+          "description": "Optional user preferred brand.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "buyingTip": {
+          "type": "string",
+          "description": "What to avoid or buying guidance for Lima.",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "linkedPlanTemplateKey": {
+          "type": ["string", "null"],
+          "description": "Optional MaintenancePlanItem templateKey associated with this part.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "includeIn120kList": {
+          "type": "boolean",
+          "description": "Whether this part belongs to the 120,000 km service shopping list."
+        },
+        "isCustom": {
+          "type": "boolean",
+          "description": "Whether this item was created from scratch by the user."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation UTC timestamp stored natively as Firestore Timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification UTC timestamp stored natively as Firestore Timestamp."
+        }
+      },
+      "required": [
+        "catalogKey",
+        "name",
+        "category",
+        "oemCode",
+        "aftermarketEquivalents",
+        "specDetail",
+        "defaultQuantity",
+        "unitLabel",
+        "referencePricePen",
+        "lastPaidPricePen",
+        "preferredBrand",
+        "buyingTip",
+        "linkedPlanTemplateKey",
+        "includeIn120kList",
+        "isCustom",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CheckItem": {
+      "title": "Check Item (Por Revisar)",
+      "description": "Symptom, noise, or pending inspection note stored at /users/{userId}/vehicles/{vehicleId}/checkItems/{checkId}. Immutable fields: createdAt.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Short symptom or check description.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "category": {
+          "type": "string",
+          "description": "Affected vehicle system.",
+          "enum": [
+            "engine",
+            "lpg",
+            "transmission",
+            "brakes",
+            "cooling",
+            "tires_suspension",
+            "electrical",
+            "cabin_ac",
+            "legal",
+            "other"
+          ]
+        },
+        "priority": {
+          "type": "string",
+          "description": "Inspection priority.",
+          "enum": ["high", "medium", "low"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Workflow state.",
+          "enum": ["open", "resolved"]
+        },
+        "reportedDate": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Date the symptom was noticed."
+        },
+        "reportedOdometerKm": {
+          "type": "integer",
+          "description": "Odometer reading when noticed.",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional extra details or reproduction steps.",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "resolvedRecordId": {
+          "type": ["string", "null"],
+          "description": "Optional MaintenanceRecord ID that resolved this check item.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "resolvedAt": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "Optional resolution UTC timestamp or null."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation UTC timestamp stored natively as Firestore Timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification UTC timestamp stored natively as Firestore Timestamp."
+        }
+      },
+      "required": [
+        "title",
+        "category",
+        "priority",
+        "status",
+        "reportedDate",
+        "reportedOdometerKm",
+        "notes",
+        "resolvedRecordId",
+        "resolvedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Workshop": {
+      "title": "Workshop",
+      "description": "Lima workshop or spare parts store directory entry stored at /users/{userId}/vehicles/{vehicleId}/workshops/{workshopId}. Immutable fields: createdAt.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Workshop or store name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "district": {
+          "type": "string",
+          "description": "District in Lima.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "address": {
+          "type": "string",
+          "description": "Street address or reference.",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "phone": {
+          "type": "string",
+          "description": "Contact phone number.",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "whatsapp": {
+          "type": "string",
+          "description": "Optional WhatsApp number.",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "specialties": {
+          "type": "array",
+          "description": "Specialty tags (e.g., GLP, Caja AT, Frenos, Repuestos).",
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          }
+        },
+        "isFavorite": {
+          "type": "boolean",
+          "description": "Whether marked as favorite."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional pricing, contact person, or quality notes.",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation UTC timestamp stored natively as Firestore Timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification UTC timestamp stored natively as Firestore Timestamp."
+        }
+      },
+      "required": [
+        "name",
+        "district",
+        "address",
+        "phone",
+        "whatsapp",
+        "specialties",
+        "isFavorite",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -546,11 +1077,27 @@
     },
     "/users/{userId}/vehicles/{vehicleId}/maintenanceRecords/{recordId}": {
       "schema": "MaintenanceRecord",
-      "description": "Chronological service history records with itemized parts and costs."
+      "description": "Chronological service history records with itemized parts, costs, and optional Storage attachments."
     },
     "/users/{userId}/vehicles/{vehicleId}/odometerLogs/{logId}": {
       "schema": "OdometerLog",
-      "description": "Append-only odometer reading history used to estimate daily driving rate."
+      "description": "Editable odometer reading history used to estimate daily driving rate."
+    },
+    "/users/{userId}/vehicles/{vehicleId}/fuelLogs/{fuelLogId}": {
+      "schema": "FuelLog",
+      "description": "Bi-combustible GLP and gasoline fill-up logs."
+    },
+    "/users/{userId}/vehicles/{vehicleId}/partCatalog/{partId}": {
+      "schema": "SparePartItem",
+      "description": "User overrides and custom spare parts catalog entries."
+    },
+    "/users/{userId}/vehicles/{vehicleId}/checkItems/{checkId}": {
+      "schema": "CheckItem",
+      "description": "Pending symptoms and inspection checklist items (Por revisar)."
+    },
+    "/users/{userId}/vehicles/{vehicleId}/workshops/{workshopId}": {
+      "schema": "Workshop",
+      "description": "Saved Lima workshops and spare parts stores directory."
     }
   }
 }

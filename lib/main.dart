@@ -35,6 +35,8 @@ class GarageApp extends StatefulWidget {
     this.authRepository,
     this.cloudRepository,
     this.previewRepository,
+    this.cloudAttachmentRepository,
+    this.previewAttachmentRepository,
     this.notificationScheduler,
     this.fileExportPlatform,
     this.clock,
@@ -43,6 +45,8 @@ class GarageApp extends StatefulWidget {
   final AuthRepository? authRepository;
   final GarageRepository? cloudRepository;
   final GarageRepository? previewRepository;
+  final AttachmentRepository? cloudAttachmentRepository;
+  final AttachmentRepository? previewAttachmentRepository;
   final NotificationScheduler? notificationScheduler;
   final FileExportPlatform? fileExportPlatform;
   final DateTime Function()? clock;
@@ -96,6 +100,18 @@ class _GarageAppState extends State<GarageApp> {
       resolvedPreview = _ownedPreviewRepo!;
     }
 
+    final AttachmentRepository resolvedCloudAttachments =
+        widget.cloudAttachmentRepository ??
+        (hasFirebase
+            ? FirebaseStorageAttachmentRepository.fromFirebase(
+                clock: resolvedClock,
+              )
+            : InMemoryAttachmentRepository(clock: resolvedClock));
+
+    final AttachmentRepository resolvedPreviewAttachments =
+        widget.previewAttachmentRepository ??
+        InMemoryAttachmentRepository(clock: resolvedClock);
+
     final NotificationScheduler resolvedNotifications =
         widget.notificationScheduler ??
         ((!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
@@ -109,6 +125,8 @@ class _GarageAppState extends State<GarageApp> {
       authRepository: resolvedAuth,
       cloudRepository: resolvedCloud,
       previewRepository: resolvedPreview,
+      cloudAttachmentRepository: resolvedCloudAttachments,
+      previewAttachmentRepository: resolvedPreviewAttachments,
       notificationScheduler: resolvedNotifications,
       fileExportPlatform: resolvedExport,
       clock: resolvedClock,

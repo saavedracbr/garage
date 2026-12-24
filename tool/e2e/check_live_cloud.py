@@ -245,16 +245,19 @@ def run_live_cloud_checks(
             )
         )
 
-    # CLOUD-02: Starter Tier managedBy tag (OMIT --billing-project!)
+    # CLOUD-02: Starter Tier tag OR Standard/BYOP billingEnabled (OMIT --billing-project!)
+    is_starter_tier = False
+    billing_enabled = False
     if not project_id:
-        _fail_missing_project("CLOUD-02", ["F-02"], "GCP Starter Tier managedBy/GCP-SaaS tag")
-        _fail_missing_project("CLOUD-03", ["F-02"], "GCP Starter Tier canonical preferred-region tag")
+        _fail_missing_project("CLOUD-02", ["F-02"], "GCP project tier (Starter Tier or Standard/BYOP)")
+        _fail_missing_project("CLOUD-03", ["F-02"], "GCP canonical region resolution")
         _fail_missing_project("CLOUD-04", ["F-03"], "Firebase Web & Android apps registration")
         _fail_missing_project("CLOUD-05", ["F-04"], "Firestore Enterprise garage-db configuration")
         _fail_missing_project("CLOUD-06", ["F-08"], "Live Firestore ruleset release & local parity")
         _fail_missing_project("CLOUD-07", ["F-39"], "Cloud Run service Ready status & URLs")
         _fail_missing_project("CLOUD-08", ["F-39", "F-10"], "Cloud Run HTTP 200, COOP, SPA & zero-PII probe")
         _fail_missing_project("CLOUD-09", ["F-05"], "Firebase Auth authorized domains sync")
+        _fail_missing_project("CLOUD-12", ["F-08", "F-10"], "Firebase Storage bucket, CORS & live ruleset parity")
     else:
         # CLOUD-02 (OMIT --billing-project)
         cmd2 = [
@@ -271,23 +274,48 @@ def run_live_cloud_checks(
             "--quiet",
         ]
         res2 = run_cmd(cmd2, cwd=repo_root, timeout=60)
-        ok2 = res2.returncode == 0 and "google/system:managedBy/GCP-SaaS" in res2.stdout
+        c2_dur = res2.duration_ms
+        if res2.returncode == 0 and "google/system:managedBy/GCP-SaaS" in res2.stdout:
+            is_starter_tier = True
+            ok2 = True
+            c2_detail = "Confirmed effective tag google/system:managedBy/GCP-SaaS (Starter Tier)"
+        else:
+            cmd2b = [
+                "gcloud",
+                "billing",
+                "projects",
+                "describe",
+                project_id,
+                "--format=json",
+                "--quiet",
+            ]
+            res2b = run_cmd(cmd2b, cwd=repo_root, timeout=60)
+            c2_dur += res2b.duration_ms
+            ok2 = False
+            c2_detail = f"tag exit={res2.returncode}; billing exit={res2b.returncode}; stderr={res2b.stderr.strip()[:200]}"
+            if res2b.returncode == 0:
+                try:
+                    binfo = json.loads(res2b.stdout or "{}")
+                    if isinstance(binfo, dict) and binfo.get("billingEnabled") is True:
+                        billing_enabled = True
+                        ok2 = True
+                        c2_detail = "Confirmed Standard/BYOP project with billingEnabled=true"
+                    else:
+                        c2_detail = f"Starter Tier tag absent and billingEnabled={binfo.get('billingEnabled')!r}"
+                except json.JSONDecodeError as exc:
+                    c2_detail = f"Invalid JSON from billing describe: {exc}"
         results.append(
             CheckResult(
                 id="CLOUD-02",
                 feature_ids=["F-02"],
-                name="GCP Starter Tier managedBy/GCP-SaaS tag",
+                name="GCP project tier (Starter Tier or Standard/BYOP)",
                 status="PASS" if ok2 else "FAIL",
-                duration_ms=res2.duration_ms,
-                details=(
-                    "Confirmed effective tag google/system:managedBy/GCP-SaaS"
-                    if ok2
-                    else f"exit={res2.returncode}; stdout={res2.stdout.strip()!r}; stderr={res2.stderr.strip()[:240]}"
-                ),
+                duration_ms=c2_dur,
+                details=c2_detail,
             )
         )
 
-        # CLOUD-03 (OMIT --billing-project)
+        # CLOUD-03 (OMIT --billing-project on tags list; fallback to garage-db locationId)
         cmd3 = [
             "gcloud",
             "resource-manager",
@@ -302,21 +330,43 @@ def run_live_cloud_checks(
             "--quiet",
         ]
         res3 = run_cmd(cmd3, cwd=repo_root, timeout=60)
+        c3_dur = res3.duration_ms
         if res3.returncode == 0:
             lines3 = [ln.strip() for ln in res3.stdout.splitlines() if ln.strip()]
             if lines3:
-                region = lines3[0].rsplit("/", 1)[-1].strip() or "us-east1"
+                region = lines3[0].rsplit("/", 1)[-1].strip() or "us-west2"
                 c3_detail = f"Resolved canonical preferred-region '{region}' from {lines3[0]}"
+                c3_ok = True
             else:
-                region = "us-east1"
-                c3_detail = "No preferred-region tag returned; defaulted to canonical 'us-east1'"
+                cmd3b = [
+                    "gcloud",
+                    "firestore",
+                    "databases",
+                    "describe",
+                    "--database=garage-db",
+                    f"--project={project_id}",
+                    f"--billing-project={project_id}",
+                    "--format=value(locationId)",
+                    "--quiet",
+                ]
+                res3b = run_cmd(cmd3b, cwd=repo_root, timeout=60)
+                c3_dur += res3b.duration_ms
+                detected = res3b.stdout.strip() if res3b.returncode == 0 else ""
+                if detected:
+                    region = detected
+                    c3_ok = True
+                    c3_detail = f"No preferred-region tag returned; resolved region '{region}' from Firestore garage-db"
+                else:
+                    region = "us-east1"
+                    c3_ok = True
+                    c3_detail = "No preferred-region tag or Firestore locationId returned; defaulted to 'us-east1'"
             results.append(
                 CheckResult(
                     id="CLOUD-03",
                     feature_ids=["F-02"],
-                    name="GCP Starter Tier canonical preferred-region tag",
-                    status="PASS",
-                    duration_ms=res3.duration_ms,
+                    name="GCP canonical region resolution",
+                    status="PASS" if c3_ok else "FAIL",
+                    duration_ms=c3_dur,
                     details=c3_detail,
                 )
             )
@@ -325,9 +375,9 @@ def run_live_cloud_checks(
                 CheckResult(
                     id="CLOUD-03",
                     feature_ids=["F-02"],
-                    name="GCP Starter Tier canonical preferred-region tag",
+                    name="GCP canonical region resolution",
                     status="FAIL",
-                    duration_ms=res3.duration_ms,
+                    duration_ms=c3_dur,
                     details=f"exit={res3.returncode}; stderr={res3.stderr.strip()[:240]}",
                 )
             )
@@ -433,9 +483,11 @@ def run_live_cloud_checks(
                         c5_errors.append(
                             f"Expected realtimeUpdatesMode=REALTIME_UPDATES_MODE_ENABLED, got {db.get('realtimeUpdatesMode')!r}"
                         )
-                    if not (db.get("freeTierLimited") is True or db.get("freeTier") is True):
+                    if (is_starter_tier or not billing_enabled) and not (
+                        db.get("freeTierLimited") is True or db.get("freeTier") is True
+                    ):
                         c5_errors.append(
-                            f"Expected freeTier/freeTierLimited=true, got freeTier={db.get('freeTier')!r}, freeTierLimited={db.get('freeTierLimited')!r}"
+                            f"Expected freeTier/freeTierLimited=true on Starter Tier, got freeTier={db.get('freeTier')!r}, freeTierLimited={db.get('freeTierLimited')!r}"
                         )
                     if db.get("locationId") != region:
                         c5_errors.append(
@@ -453,7 +505,7 @@ def run_live_cloud_checks(
                 details=(
                     "; ".join(c5_errors)
                     if c5_errors
-                    else f"garage-db is ENTERPRISE, data+realtime enabled, free-tier limited, location={region}"
+                    else f"garage-db is ENTERPRISE, data+realtime enabled, location={region}"
                 ),
             )
         )
@@ -624,7 +676,7 @@ def run_live_cloud_checks(
                                 f"Cloud Run service '{chosen_name}' missing status.url or run.googleapis.com/urls"
                             )
 
-                        # Check maxScale annotation == "1" if present (null-safe)
+                        # Check maxScale annotation == "1" only on Starter Tier
                         svc_ann = _as_dict(svc_meta.get("annotations"))
                         tpl_ann = _as_dict(
                             _as_dict(
@@ -634,9 +686,9 @@ def run_live_cloud_checks(
                         max_scale = tpl_ann.get("autoscaling.knative.dev/maxScale") or svc_ann.get(
                             "autoscaling.knative.dev/maxScale"
                         )
-                        if max_scale is not None and str(max_scale) != "1":
+                        if is_starter_tier and max_scale is not None and str(max_scale) != "1":
                             c7_errors.append(
-                                f"Expected maxScale annotation '1', got {max_scale!r}"
+                                f"Expected maxScale annotation '1' on Starter Tier, got {max_scale!r}"
                             )
             except json.JSONDecodeError as exc:
                 c7_errors.append(f"Invalid JSON from gcloud run services list: {exc}")
@@ -757,6 +809,175 @@ def run_live_cloud_checks(
                     "; ".join(c9_errors)
                     if c9_errors
                     else f"Verified {len(authorized_domains)} authorized domains (includes localhost, garage.saavedracbr.com & all Cloud Run hosts)"
+                ),
+            )
+        )
+
+        # CLOUD-12: Firebase Storage bucket, CORS & live storage.rules parity
+        c12_t0 = time.monotonic()
+        c12_errors: list[str] = []
+        bucket_name = f"{project_id}.firebasestorage.app"
+        cmd12a = [
+            "gcloud",
+            "storage",
+            "buckets",
+            "describe",
+            f"gs://{bucket_name}",
+            f"--project={project_id}",
+            f"--billing-project={project_id}",
+            "--format=json",
+            "--quiet",
+        ]
+        res12a = run_cmd(cmd12a, cwd=repo_root, timeout=60)
+        if res12a.returncode != 0:
+            c12_errors.append(
+                f"bucket describe failed (exit={res12a.returncode}): {res12a.stderr.strip()[:200]}"
+            )
+        else:
+            try:
+                bobj = json.loads(res12a.stdout or "{}")
+                if not isinstance(bobj, dict):
+                    c12_errors.append("Expected JSON object from storage buckets describe")
+                else:
+                    blocation = str(bobj.get("location", ""))
+                    if blocation.lower() != region.lower():
+                        c12_errors.append(
+                            f"Bucket location {blocation!r} != expected region {region!r}"
+                        )
+                    cors_entries = _as_list(bobj.get("cors_config") or bobj.get("cors"))
+                    cors_ok = False
+                    for entry in cors_entries:
+                        if not isinstance(entry, dict):
+                            continue
+                        origins = {str(o) for o in _as_list(entry.get("origin"))}
+                        methods = {str(m).upper() for m in _as_list(entry.get("method"))}
+                        if "https://garage.saavedracbr.com" in origins and {
+                            "GET",
+                            "PUT",
+                            "POST",
+                            "DELETE",
+                        }.issubset(methods):
+                            cors_ok = True
+                            break
+                    if not cors_ok:
+                        c12_errors.append(
+                            "Bucket CORS missing entry allowing https://garage.saavedracbr.com with GET/PUT/POST/DELETE"
+                        )
+            except json.JSONDecodeError as exc:
+                c12_errors.append(f"Invalid JSON from storage buckets describe: {exc}")
+
+        cmd12b = [
+            "gcloud",
+            "alpha",
+            "firebase",
+            "security-rules",
+            "get",
+            f"firebase.storage/{bucket_name}",
+            f"--project={project_id}",
+            f"--billing-project={project_id}",
+            "--format=json",
+            "--quiet",
+        ]
+        res12b = run_cmd(cmd12b, cwd=repo_root, timeout=60)
+        storage_ruleset_name = ""
+        if res12b.returncode != 0:
+            c12_errors.append(
+                f"storage release get failed (exit={res12b.returncode}): {res12b.stderr.strip()[:200]}"
+            )
+        else:
+            try:
+                srel = json.loads(res12b.stdout or "{}")
+                if not isinstance(srel, dict):
+                    c12_errors.append("Expected JSON object from storage security-rules get")
+                else:
+                    if srel.get("disabled") is True:
+                        c12_errors.append(
+                            f"Security rules release firebase.storage/{bucket_name} is disabled"
+                        )
+                    raw_srs = srel.get("rulesetName")
+                    storage_ruleset_name = raw_srs.strip() if isinstance(raw_srs, str) else ""
+                    if not storage_ruleset_name:
+                        c12_errors.append("Storage release missing rulesetName")
+            except json.JSONDecodeError as exc:
+                c12_errors.append(f"Invalid JSON from storage release get: {exc}")
+
+        if storage_ruleset_name:
+            cmd12c = [
+                "gcloud",
+                "alpha",
+                "firebase",
+                "security-rules",
+                "get",
+                storage_ruleset_name,
+                "--ruleset",
+                f"--project={project_id}",
+                f"--billing-project={project_id}",
+                "--format=json",
+                "--quiet",
+            ]
+            res12c = run_cmd(cmd12c, cwd=repo_root, timeout=60)
+            if res12c.returncode != 0:
+                c12_errors.append(
+                    f"storage ruleset get failed (exit={res12c.returncode}): {res12c.stderr.strip()[:200]}"
+                )
+            else:
+                try:
+                    srs_obj = json.loads(res12c.stdout or "{}")
+                    files = _as_list(_as_dict(_as_dict(srs_obj).get("source")).get("files"))
+                    if not files or not isinstance(files[0], dict):
+                        c12_errors.append("Storage ruleset missing source.files[0].content")
+                    else:
+                        live_sr = str(files[0].get("content", ""))
+                        live_sr_code = strip_c_style_comments(live_sr)
+                        live_sr_no_str = strip_string_literals(live_sr_code)
+                        if not re.search(r"rules_version\s*=\s*['\"]2['\"]\s*;", live_sr_code):
+                            c12_errors.append("Live storage.rules missing rules_version = '2';")
+                        if "service firebase.storage" not in live_sr_no_str:
+                            c12_errors.append("Live storage.rules missing service firebase.storage")
+                        for allow_m in re.finditer(
+                            rf"\ballow\s+({_LIVE_RULES_VERBS_PAT})(?:\s*:\s*if\s+([^;]+))?\s*;",
+                            live_sr_no_str,
+                        ):
+                            cond_raw = allow_m.group(2)
+                            if cond_raw is None or is_open_allow_condition(cond_raw):
+                                c12_errors.append(
+                                    "Live storage.rules contains forbidden open allow rule"
+                                )
+                                break
+                        pii_sr = scan_text_for_pii(
+                            live_sr,
+                            "live/storage.rules",
+                            source_type="live_rules",
+                            rule_ids=CLOUD_PII_RULE_IDS,
+                        )
+                        if pii_sr:
+                            c12_errors.append(
+                                f"Live storage.rules contains PII/secret ({len(pii_sr)} findings)"
+                            )
+                        local_sr = repo_root / "storage.rules"
+                        if not local_sr.is_file():
+                            c12_errors.append("Local storage.rules missing for parity check")
+                        else:
+                            if _normalize_lines(live_sr) != _normalize_lines(
+                                local_sr.read_text(encoding="utf-8", errors="replace")
+                            ):
+                                c12_errors.append(
+                                    "Live storage ruleset does not match local storage.rules"
+                                )
+                except json.JSONDecodeError as exc:
+                    c12_errors.append(f"Invalid JSON from storage ruleset get: {exc}")
+
+        results.append(
+            CheckResult(
+                id="CLOUD-12",
+                feature_ids=["F-08", "F-10"],
+                name="Firebase Storage bucket, CORS & live ruleset parity",
+                status="FAIL" if c12_errors else "PASS",
+                duration_ms=int((time.monotonic() - c12_t0) * 1000),
+                details=(
+                    "; ".join(c12_errors)
+                    if c12_errors
+                    else f"Bucket {bucket_name} ({region}), CORS OK, active ruleset {storage_ruleset_name} matches local storage.rules"
                 ),
             )
         )

@@ -6,20 +6,23 @@ import '../../domain/domain.dart';
 import '../../state/app_controller.dart';
 import '../../state/garage_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/attachment_gallery.dart';
 import '../widgets/record_form_sheet.dart';
 
-/// Screen 2 (`Historial`): Chronological maintenance log with search across
-/// title/workshop/notes/parts, type/category/year filters, itemized `S/` costs,
-/// and create/edit/delete flows.
+/// Screen 3 (`Historial`): Chronological maintenance log with search across
+/// title/workshop/notes/parts, type/category/year/workshop/date-range/plan-item
+/// filters, attachment viewer badges, duplicate, itemized `S/` costs, and CRUD.
 class HistoryScreen extends StatefulWidget {
   const HistoryScreen({
     super.key,
     required this.controller,
     required this.state,
+    this.initialPlanItemFilterId,
   });
 
   final AppController controller;
   final GarageState state;
+  final String? initialPlanItemFilterId;
 
   @override
   State<HistoryScreen> createState() => _HistoryScreenState();
@@ -31,6 +34,15 @@ class _HistoryScreenState extends State<HistoryScreen> {
   MaintenanceRecordType? _typeFilter;
   MaintenanceCategory? _categoryFilter;
   int? _yearFilter;
+  String? _workshopFilter;
+  DateTimeRange? _dateRangeFilter;
+  String? _planItemFilterId;
+
+  @override
+  void initState() {
+    super.initState();
+    _planItemFilterId = widget.initialPlanItemFilterId;
+  }
 
   @override
   void dispose() {
@@ -49,6 +61,28 @@ class _HistoryScreenState extends State<HistoryScreen> {
       }
       if (_yearFilter != null && record.date.year != _yearFilter) {
         return false;
+      }
+      if (_workshopFilter != null &&
+          record.workshop.trim() != _workshopFilter) {
+        return false;
+      }
+      if (_planItemFilterId != null &&
+          !record.linkedPlanItemIds.contains(_planItemFilterId)) {
+        return false;
+      }
+      if (_dateRangeFilter != null) {
+        final DateTime d = normalizeCalendarDate(record.date, utc: false);
+        final DateTime start = normalizeCalendarDate(
+          _dateRangeFilter!.start,
+          utc: false,
+        );
+        final DateTime end = normalizeCalendarDate(
+          _dateRangeFilter!.end,
+          utc: false,
+        );
+        if (d.isBefore(start) || d.isAfter(end)) {
+          return false;
+        }
       }
       if (q.isEmpty) {
         return true;
@@ -76,7 +110,39 @@ class _HistoryScreenState extends State<HistoryScreen> {
       _typeFilter = null;
       _categoryFilter = null;
       _yearFilter = null;
+      _workshopFilter = null;
+      _dateRangeFilter = null;
+      _planItemFilterId = null;
     });
+  }
+
+  Future<void> _pickDateRange() async {
+    final DateTime now = widget.controller.now;
+    final DateTimeRange? picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2005),
+      lastDate: addCalendarDays(normalizeCalendarDate(now, utc: false), 1),
+      initialDateRange: _dateRangeFilter,
+      locale: const Locale('es', 'PE'),
+    );
+    if (picked != null && mounted) {
+      setState(() => _dateRangeFilter = picked);
+    }
+  }
+
+  void _duplicateRecord(MaintenanceRecord record) {
+    final Vehicle? vehicle = widget.controller.state.vehicle;
+    if (vehicle == null) return;
+    final MaintenanceRecord draft = duplicateRecordDraft(
+      record,
+      vehicle,
+      widget.controller.now,
+    );
+    showRecordFormSheet(
+      context,
+      controller: widget.controller,
+      initialDraft: draft,
+    );
   }
 
   Future<void> _confirmDelete(MaintenanceRecord record) async {
@@ -114,11 +180,27 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final String currency = widget.state.preferences.currency;
     final String unit = widget.state.preferences.distanceUnit;
     final List<MaintenanceRecord> filtered = _filterRecords();
+    final List<String> workshops = extractWorkshopSuggestions(
+      widget.state.records,
+      widget.state.workshops,
+    );
+    final String? planFilterName = _planItemFilterId == null
+        ? null
+        : widget.state.planItems
+              .cast<MaintenancePlanItem?>()
+              .firstWhere(
+                (MaintenancePlanItem? p) => p?.id == _planItemFilterId,
+                orElse: () => null,
+              )
+              ?.name;
     final bool hasFilters =
         _query.trim().isNotEmpty ||
         _typeFilter != null ||
         _categoryFilter != null ||
-        _yearFilter != null;
+        _yearFilter != null ||
+        _workshopFilter != null ||
+        _dateRangeFilter != null ||
+        _planItemFilterId != null;
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -165,6 +247,17 @@ class _HistoryScreenState extends State<HistoryScreen> {
           ),
         ),
         const SizedBox(height: 12),
+        if (_planItemFilterId != null) ...<Widget>[
+          Align(
+            alignment: Alignment.centerLeft,
+            child: InputChip(
+              key: const Key('history_plan_filter_chip'),
+              label: Text('Regla: ${planFilterName ?? _planItemFilterId}'),
+              onDeleted: () => setState(() => _planItemFilterId = null),
+            ),
+          ),
+          const SizedBox(height: 8),
+        ],
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -190,7 +283,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: <Widget>[
             SizedBox(
-              width: 240,
+              width: 220,
               child: DropdownButtonFormField<MaintenanceCategory?>(
                 initialValue: _categoryFilter,
                 isExpanded: true,
@@ -215,6 +308,45 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 },
               ),
             ),
+            if (workshops.isNotEmpty)
+              SizedBox(
+                width: 220,
+                child: DropdownButtonFormField<String?>(
+                  initialValue:
+                      workshops.contains(_workshopFilter) ? _workshopFilter : null,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Taller',
+                    isDense: true,
+                  ),
+                  items: <DropdownMenuItem<String?>>[
+                    const DropdownMenuItem<String?>(
+                      value: null,
+                      child: Text('Todos los talleres'),
+                    ),
+                    for (final String w in workshops)
+                      DropdownMenuItem<String?>(value: w, child: Text(w)),
+                  ],
+                  onChanged: (String? value) {
+                    setState(() => _workshopFilter = value);
+                  },
+                ),
+              ),
+            ActionChip(
+              avatar: const Icon(Icons.date_range_outlined, size: 16),
+              label: Text(
+                _dateRangeFilter == null
+                    ? 'Rango de fechas'
+                    : '${formatDatePe(_dateRangeFilter!.start)} – ${formatDatePe(_dateRangeFilter!.end)}',
+              ),
+              onPressed: _pickDateRange,
+            ),
+            if (_dateRangeFilter != null)
+              IconButton(
+                tooltip: 'Quitar rango',
+                onPressed: () => setState(() => _dateRangeFilter = null),
+                icon: const Icon(Icons.close, size: 18),
+              ),
             if (widget.state.availableRecordYears.isNotEmpty) ...<Widget>[
               ChoiceChip(
                 label: const Text('Todos los años'),
@@ -266,9 +398,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: _RecordCard(
+                controller: widget.controller,
                 record: record,
                 currency: currency,
                 unit: unit,
+                onDuplicate: () => _duplicateRecord(record),
                 onEdit: () => showRecordFormSheet(
                   context,
                   controller: widget.controller,
@@ -285,16 +419,20 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
 class _RecordCard extends StatelessWidget {
   const _RecordCard({
+    required this.controller,
     required this.record,
     required this.currency,
     required this.unit,
+    required this.onDuplicate,
     required this.onEdit,
     required this.onDelete,
   });
 
+  final AppController controller;
   final MaintenanceRecord record;
   final String currency;
   final String unit;
+  final VoidCallback onDuplicate;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
 
@@ -449,6 +587,36 @@ class _RecordCard extends StatelessWidget {
                 ),
               ),
             ],
+            if (record.attachments.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: record.attachments
+                    .map(
+                      (AttachmentRef att) => ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: Icon(
+                          att.isPdf
+                              ? Icons.picture_as_pdf_outlined
+                              : Icons.image_outlined,
+                          size: 16,
+                        ),
+                        label: Text(
+                          att.label.isNotEmpty ? att.label : att.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        onPressed: () => showAttachmentViewerDialog(
+                          context,
+                          controller: controller,
+                          attachment: att,
+                        ),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ],
             const SizedBox(height: 10),
             Wrap(
               spacing: 8,
@@ -458,6 +626,12 @@ class _RecordCard extends StatelessWidget {
                   onPressed: onEdit,
                   icon: const Icon(Icons.edit_outlined),
                   label: const Text('Editar'),
+                ),
+                OutlinedButton.icon(
+                  key: Key('history_duplicate_${record.id}'),
+                  onPressed: onDuplicate,
+                  icon: const Icon(Icons.copy_outlined, size: 18),
+                  label: const Text('Duplicar'),
                 ),
                 TextButton.icon(
                   onPressed: onDelete,
