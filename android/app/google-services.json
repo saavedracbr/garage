@@ -14,6 +14,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "866091227704-76tb26pqjvb15ce9t6i82amiupq3njnd.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.saavedracbr.garage",
+            "certificate_hash": "82731238d741290a7ffdced0df7befcc43658446"
+          }
+        },
+        {
           "client_id": "866091227704-7r1n4ma4eef8bjb2ufp0s78b3nsecv4m.apps.googleusercontent.com",
           "client_type": 3
         }
