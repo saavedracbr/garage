@@ -1,7 +1,7 @@
 name: garage
 description: "Gestión de mantenimientos y ciclo de vida vehicular — Kia Rio 2012 Bi-combustible GLP."
 publish_to: 'none'
-version: 1.0.0+1
+version: 2.0.0+2
 
 environment:
   sdk: ^3.14.0
